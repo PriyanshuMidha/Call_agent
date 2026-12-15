@@ -135,6 +135,22 @@ function reset() {
   data = structuredClone(EMPTY);
 }
 
+// Remove records matching pred from a table (saved to MongoDB on the next save()). Returns how many.
+function removeWhere(table, pred) {
+  const before = data[table].length;
+  data[table] = data[table].filter((r) => !pred(r));
+  return before - data[table].length;
+}
+
+// Space used: MongoDB data + indexes (what the Atlas free-plan limit counts), or the JSON file size.
+async function storageBytes() {
+  if (mongo) {
+    const st = await mongo.db.stats();
+    return (st.dataSize || 0) + (st.indexSize || 0);
+  }
+  try { return fs.statSync(FILE).size; } catch (e) { return 0; }
+}
+
 module.exports = {
   get users() { return data.users; },
   get shops() { return data.shops; },
@@ -147,4 +163,6 @@ module.exports = {
   close,
   reset,
   sessionSecret,
+  removeWhere,
+  storageBytes,
 };

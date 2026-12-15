@@ -480,3 +480,22 @@ body.shielded #callscreen { filter: blur(16px); }
 .btn.sim-go .sim-name { font-size: 12px; font-weight: 500; opacity: .9; }
 .btn.sim-go:not(.last) { background: #fff; color: var(--green); }
 .btn.sim-go.last { box-shadow: 0 0 0 3px #cdeed8; }
+
+/* Storage card + month clean-up (admin) */
+.storage-card { margin-top: 16px; }
+.st-row { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; }
+.st-pct.green { color: var(--green); } .st-pct.yellow { color: var(--yellow); } .st-pct.red { color: var(--red); }
+.st-bar { height: 10px; border-radius: 6px; background: var(--bg); margin-top: 8px; overflow: hidden; }
+#st-fill { height: 100%; border-radius: 6px; transition: width .3s; }
+#st-fill.green { background: var(--green); } #st-fill.yellow { background: var(--yellow); } #st-fill.red { background: var(--red); }
+.red-text { color: var(--red); } .yellow-text { color: var(--yellow); }
+.month-list { border: 1px solid var(--line); border-radius: 10px; max-height: 320px; overflow: auto; }
+.month-row { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.month-row:last-child { border-bottom: 0; }
+.month-row input { width: 18px; height: 18px; }
+.month-row .m-name { flex: 1; font-weight: 550; }
+.month-row .m-count { color: var(--muted); font-size: 13px; }
+.btn.danger-fill { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.danger-fill:disabled, .btn:disabled { opacity: .5; cursor: default; }
+.modal-foot.cl-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.modal-foot.cl-foot .cl-cancel { grid-column: 1 / -1; }

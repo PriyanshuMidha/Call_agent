@@ -457,3 +457,45 @@ test('data survives a restart', async () => {
   assert.equal(shop.shop.name, 'Test Shop A');
   assert.equal((await c.get('/api/admin/shops?city=Testpur')).data.length, 4);
 });
+
+// ---------------------------------------------------------------- storage clean-up (runs last: deletes history)
+test('admin cleans up a month of call history; shops keep colour, last result and count', async () => {
+  const c = await loginAs('admin', 'admin123');
+  const st = (await c.get('/api/admin/storage')).data;
+  assert.ok(st.limit_bytes > 0 && st.used_bytes > 0, 'storage numbers');
+  assert.ok(st.months.length >= 1 && st.total_calls > 0, 'months listed');
+  const month = st.months[0].month;
+  assert.match(month, /^\d{4}-\d{2}$/);
+
+  const before = (await c.get('/api/admin/shops')).data.filter((s) => s.call_count > 0);
+  assert.ok(before.length > 0);
+
+  // employees can't see or use it
+  assert.equal((await c.post('/api/admin/staff', { name: 'Store Test', username: 'storetest', password: 'pass9' })).status, 200);
+  const emp = await loginAs('storetest', 'pass9');
+  assert.equal((await emp.get('/api/admin/storage')).status, 403);
+  assert.equal((await emp.post('/api/admin/storage/cleanup', { months: [month], confirm: 'DELETE' })).status, 403);
+
+  // must be confirmed, must name a month
+  assert.equal((await c.post('/api/admin/storage/cleanup', { months: [month] })).status, 400);
+  assert.equal((await c.post('/api/admin/storage/cleanup', { months: [], confirm: 'DELETE' })).status, 400);
+
+  // CSV of just that month before deleting
+  const csv = await fetch(`${BASE}/api/admin/export/calls.csv?months=${month}`, { headers: { cookie: c.cookie } });
+  assert.equal(csv.status, 200);
+  assert.ok((await csv.text()).split('\n').length - 1 >= st.months[0].calls);
+
+  const r = await c.post('/api/admin/storage/cleanup', { months: [month], confirm: 'DELETE' });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.deleted_calls, st.months[0].calls);
+
+  const after = (await c.get('/api/admin/shops')).data;
+  for (const b of before) {
+    const a = after.find((x) => x.id === b.id);
+    assert.equal(a.status, b.status, 'colour kept');
+    assert.equal(a.call_count, b.call_count, 'call count kept');
+    assert.equal(a.last_outcome, b.last_outcome, 'last result kept');
+  }
+  const st2 = (await c.get('/api/admin/storage')).data;
+  assert.ok(!st2.months.some((m) => m.month === month), 'month gone from the list');
+});

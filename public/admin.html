@@ -81,6 +81,17 @@
         </div>
       </div>
     </div>
+
+    <!-- Storage: admin only. Shows database space; old call history can be deleted month by month. -->
+    <div class="card storage-card" id="d-storage">
+      <div class="card-head"><h3>🗄️ Storage</h3><span class="muted small" id="st-plan"></span></div>
+      <div class="card-pad">
+        <div class="st-row"><span id="st-used">…</span><span id="st-pct" class="st-pct"></span></div>
+        <div class="st-bar"><div id="st-fill"></div></div>
+        <div class="muted small" id="st-note" style="margin-top:8px"></div>
+        <button type="button" class="btn" id="st-clean" style="margin-top:12px">🧹 Clean up call history</button>
+      </div>
+    </div>
   </main>
 
   <!-- ===== Shops ===== -->

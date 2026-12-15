@@ -63,7 +63,7 @@ function callIndex() {
   const idx = new Map();
   for (const c of db.calls) {
     const e = idx.get(c.shop_id) || { count: 0, last: null };
-    if (c.kind !== 'admin') { e.count++; e.last = c; }
+    if (c.kind !== 'admin') { e.count++; if (!e.last || c.created_at >= e.last.created_at) e.last = c; } // newest by date
     idx.set(c.shop_id, e);
   }
   return idx;
@@ -75,9 +75,10 @@ function shopView(s, idx = callIndex()) {
     ...s,
     color: COLOR[s.status],
     staff_name: userName(s.staff_id),
-    call_count: e.count,
-    last_outcome: e.last ? e.last.outcome : null,
-    last_remarks: e.last ? e.last.remarks : null,
+    // Call history may have been cleaned up by the admin: counts/last result kept on the shop then.
+    call_count: e.count + (s.archived_calls || 0),
+    last_outcome: e.last ? e.last.outcome : (s.last_outcome ?? null),
+    last_remarks: e.last ? e.last.remarks : (s.last_remarks ?? null),
   };
 }
 
@@ -387,6 +388,53 @@ admin.post('/shops/import', (req, res) => {
 });
 
 // ---------- admin: dashboard ----------
+// ---------- admin: storage / clean up old call history ----------
+// Shops, employees and logins are small and always kept. Only the call history grows, so the admin can
+// download and delete it month by month. Shop colours, last result and call counts are kept on the shop.
+const STORAGE_LIMIT_MB = Number(process.env.STORAGE_LIMIT_MB) || 512; // Atlas free plan
+const monthOf = (iso) => localDate(iso).slice(0, 7); // "2026-12"
+
+admin.get('/storage', async (req, res) => {
+  const months = new Map();
+  for (const c of realCalls()) {
+    const m = monthOf(c.created_at);
+    months.set(m, (months.get(m) || 0) + 1);
+  }
+  let used = 0;
+  try { used = await db.storageBytes(); } catch (e) { used = 0; }
+  res.json({
+    used_bytes: used,
+    limit_bytes: STORAGE_LIMIT_MB * 1024 * 1024,
+    total_calls: realCalls().length,
+    shops: db.shops.length,
+    employees: db.users.filter((u) => u.role === 'staff').length,
+    months: [...months].sort((a, b) => b[0].localeCompare(a[0])).map(([month, calls]) => ({ month, calls })),
+  });
+});
+
+admin.post('/storage/cleanup', (req, res) => {
+  const body = req.body || {};
+  const months = new Set((Array.isArray(body.months) ? body.months : []).map(String).filter((m) => /^\d{4}-\d{2}$/.test(m)));
+  if (!months.size) return bad(res, 'Choose at least one month');
+  if (body.confirm !== 'DELETE') return bad(res, 'Not confirmed');
+  const doomed = (c) => c.kind !== 'admin' && months.has(monthOf(c.created_at));
+
+  // Before deleting: keep each affected shop's call count and last result on the shop itself.
+  const idx = callIndex();
+  for (const s of db.shops) {
+    const e = idx.get(s.id);
+    if (!e || !e.last) continue;
+    const gone = db.calls.filter((c) => c.shop_id === s.id && doomed(c)).length;
+    if (!gone) continue;
+    s.archived_calls = (s.archived_calls || 0) + gone;
+    if (doomed(e.last)) { s.last_outcome = e.last.outcome; s.last_remarks = e.last.remarks; }
+  }
+  const calls = db.removeWhere('calls', doomed);
+  const dials = db.removeWhere('dials', (d) => months.has(monthOf(d.created_at)));
+  db.save();
+  res.json({ deleted_calls: calls, deleted_dials: dials, months: [...months] });
+});
+
 admin.get('/stats', (req, res) => {
   const { from, to, city } = req.query;
   const shops = db.shops.filter((s) => !city || s.city === city);
@@ -454,15 +502,18 @@ admin.get('/export/shops.csv', (req, res) => {
 
 admin.get('/export/calls.csv', (req, res) => {
   const { from, to } = req.query;
+  // ?months=2026-10,2026-11 -> just those months (used before cleaning up)
+  const months = req.query.months ? new Set(String(req.query.months).split(',')) : null;
   const head = ['id', 'date_time', 'shop', 'city', 'phone', 'employee', 'status', 'outcome', 'remarks'];
   const lines = [head.join(',')];
-  for (const c of realCalls().filter((x) => inRange(x.created_at, from, to))) {
+  for (const c of realCalls().filter((x) => inRange(x.created_at, from, to) && (!months || months.has(monthOf(x.created_at))))) {
     const s = db.shops.find((x) => x.id === c.shop_id) || {};
     lines.push([c.id, c.created_at, s.name, s.city, s.phone, userName(c.staff_id), c.status, c.outcome, c.remarks]
       .map(csvCell).join(','));
   }
   res.setHeader('Content-Type', 'text/csv');
-  res.setHeader('Content-Disposition', 'attachment; filename="calls.csv"');
+  const fname = months ? `calls-${[...months].sort().join('_')}.csv` : 'calls.csv';
+  res.setHeader('Content-Disposition', `attachment; filename="${fname.replace(/[^\w.-]/g, '')}"`);
   res.send(lines.join('\n'));
 });
 

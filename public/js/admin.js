@@ -96,7 +96,89 @@ function tilesHtml(list) {
     </div>`).join('');
 }
 
+// ---- Storage (admin only) ----
+const fmtBytes = (b) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+const monthName = (m) => new Date(`${m}-01T00:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+let storageInfo = null;
+
+async function loadStorage() {
+  const st = await api('/api/admin/storage');
+  storageInfo = st;
+  const pct = st.limit_bytes ? (st.used_bytes / st.limit_bytes) * 100 : 0;
+  const level = pct >= 90 ? 'red' : pct >= 70 ? 'yellow' : 'green';
+  $('st-plan').textContent = `limit ${fmtBytes(st.limit_bytes)} (free plan)`;
+  $('st-used').textContent = `${fmtBytes(st.used_bytes)} used`;
+  $('st-pct').textContent = `${pct < 1 ? pct.toFixed(1) : Math.round(pct)}%`;
+  $('st-pct').className = `st-pct ${level}`;
+  $('st-fill').style.width = `${Math.min(100, Math.max(pct, 0.5))}%`;
+  $('st-fill').className = level;
+  $('st-note').innerHTML = (level === 'red' ? '<b class="red-text">Almost full — clean up old call history now.</b> '
+    : level === 'yellow' ? '<b class="yellow-text">Getting full — consider cleaning up old months.</b> ' : '')
+    + `${st.shops} shops · ${st.employees} employees · ${st.total_calls} calls in history. Shops, employees and logins are always kept.`;
+}
+
+function openCleanup() {
+  const st = storageInfo;
+  if (!st || !st.months.length) { toast('No call history to clean up'); return; }
+  const thisMonth = new Date().toISOString().slice(0, 7);
+  openModal(`
+    <div class="modal-head"><h3>Clean up call history</h3><button class="x" data-close aria-label="Close">×</button></div>
+    <div class="modal-body">
+      <p class="muted small" style="margin-top:0">Choose the months to delete. Shops keep their colour, last result and call count; only the old history rows are removed.</p>
+      <div class="month-list">
+        ${st.months.map((m) => `
+          <label class="month-row">
+            <input type="checkbox" value="${esc(m.month)}">
+            <span class="m-name">${esc(monthName(m.month))}${m.month === thisMonth ? ' <span class="pill grey">this month</span>' : ''}</span>
+            <span class="m-count">${m.calls} call${m.calls === 1 ? '' : 's'}</span>
+          </label>`).join('')}
+      </div>
+      <div class="error hidden"></div>
+    </div>
+    <div class="modal-foot cl-foot">
+      <button type="button" class="btn" id="cl-download" disabled>⬇ Download CSV</button>
+      <button type="button" class="btn danger-fill" id="cl-delete" disabled>🗑 Delete</button>
+      <button type="button" class="btn cl-cancel" data-close>Cancel</button>
+    </div>`);
+  const m = $('modal');
+  const picked = () => [...m.querySelectorAll('.month-row input:checked')].map((i) => i.value);
+  const count = () => st.months.filter((x) => picked().includes(x.month)).reduce((a, x) => a + x.calls, 0);
+  const refresh = () => {
+    const n = picked().length;
+    $('cl-download').disabled = !n;
+    $('cl-delete').disabled = !n;
+    $('cl-delete').textContent = n ? `🗑 Delete ${count()} calls` : '🗑 Delete';
+  };
+  m.querySelectorAll('.month-row input').forEach((i) => i.addEventListener('change', refresh));
+  let downloaded = false;
+  $('cl-download').addEventListener('click', () => {
+    downloaded = true;
+    location.href = `/api/admin/export/calls.csv?months=${encodeURIComponent(picked().join(','))}`;
+  });
+  $('cl-delete').addEventListener('click', async () => {
+    const months = picked();
+    const names = months.map(monthName).join(', ');
+    const warn = downloaded ? '' : '\n\nYou have not downloaded a copy (CSV) of these calls.';
+    if (!confirm(`Delete ${count()} calls from ${names}?\n\nThis cannot be undone.${warn}`)) return;
+    const err = m.querySelector('.error');
+    try {
+      $('cl-delete').disabled = true;
+      const r = await api('/api/admin/storage/cleanup', { method: 'POST', body: { months, confirm: 'DELETE' } });
+      closeModal();
+      toast(`Deleted ${r.deleted_calls} calls`);
+      loadDashboard().catch(() => {});
+    } catch (ex) {
+      err.textContent = ex.message; err.classList.remove('hidden'); $('cl-delete').disabled = false;
+    }
+  });
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const b = $('st-clean');
+  if (b) b.addEventListener('click', () => (storageInfo ? openCleanup() : loadStorage().then(openCleanup)));
+});
+
 async function loadDashboard() {
+  loadStorage().catch(() => {});
   const range = dashRange();
   const city = $('d-city').value;
   $('d-export').href = `/api/admin/export/calls.csv${qs(range)}`;
