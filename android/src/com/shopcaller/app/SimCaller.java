@@ -1,0 +1,313 @@
+package com.shopcaller.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.CallLog;
+import android.telecom.TelecomManager;
+import android.telephony.PhoneStateListener;
+import android.telephony.TelephonyCallback;
+import android.telephony.TelephonyManager;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Executor;
+
+/**
+ * Free calling from the employee's own SIM, with the app's own call screen.
+ *
+ * The web page calls ShopCallerNative.call(shopId). This class (not the page) asks the server for the
+ * shop's number, dials it, brings the app back over Android's call screen, and when the call ends
+ * deletes it from the phone's call history and tells the page: ShopCallerCall.onState('ended').
+ */
+public class SimCaller {
+    static final int PERMISSION_REQUEST = 41;
+    static final String[] PERMISSIONS = buildPermissions();
+
+    private final Activity activity;
+    private final WebView web;
+    private final String base; // e.g. https://example.com
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private String pendingShopId;
+    private String number;
+    private long dialId;
+    private long callStartedAt;
+    private long offhookAt;
+    private boolean sawOffhook;
+    private boolean inCall;
+
+    private TelephonyManager telephony;
+    private Object listener; // TelephonyCallback (Android 12+) or PhoneStateListener
+
+    SimCaller(Activity activity, WebView web, String home) {
+        this.activity = activity;
+        this.web = web;
+        Uri u = Uri.parse(home);
+        this.base = u.getScheme() + "://" + u.getAuthority();
+    }
+
+    private static String[] buildPermissions() {
+        List<String> p = new ArrayList<>();
+        p.add(Manifest.permission.CALL_PHONE);
+        p.add(Manifest.permission.READ_PHONE_STATE);
+        p.add(Manifest.permission.READ_CALL_LOG);
+        p.add(Manifest.permission.WRITE_CALL_LOG);
+        if (Build.VERSION.SDK_INT >= 28) p.add(Manifest.permission.ANSWER_PHONE_CALLS);
+        return p.toArray(new String[0]);
+    }
+
+    private boolean has(String perm) {
+        return activity.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    // ---------------------------------------------------------------- called from the web page
+
+    @JavascriptInterface
+    public void call(String shopId) {
+        ui.post(() -> {
+            if (inCall) { notifyPage("error", "A call is already in progress"); return; }
+            if (!has(Manifest.permission.CALL_PHONE) || !has(Manifest.permission.READ_PHONE_STATE)) {
+                pendingShopId = shopId;
+                activity.requestPermissions(PERMISSIONS, PERMISSION_REQUEST);
+                return;
+            }
+            fetchAndDial(shopId);
+        });
+    }
+
+    @JavascriptInterface
+    public boolean endCall() {
+        try {
+            if (Build.VERSION.SDK_INT >= 28 && has(Manifest.permission.ANSWER_PHONE_CALLS)) {
+                TelecomManager tm = (TelecomManager) activity.getSystemService(Context.TELECOM_SERVICE);
+                //noinspection deprecation
+                return tm != null && tm.endCall();
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    @JavascriptInterface
+    public void setSpeaker(boolean on) {
+        ui.post(() -> {
+            AudioManager am = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            try {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    if (on) {
+                        for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+                            if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) { am.setCommunicationDevice(d); break; }
+                        }
+                    } else {
+                        am.clearCommunicationDevice();
+                    }
+                }
+                //noinspection deprecation
+                am.setSpeakerphoneOn(on); // still what routes cellular calls on many phones
+            } catch (Exception ignored) { }
+        });
+    }
+
+    // ---------------------------------------------------------------- permissions
+
+    void onPermissionResult(int requestCode) {
+        if (requestCode != PERMISSION_REQUEST || pendingShopId == null) return;
+        String shopId = pendingShopId;
+        pendingShopId = null;
+        if (has(Manifest.permission.CALL_PHONE) && has(Manifest.permission.READ_PHONE_STATE)) {
+            fetchAndDial(shopId);
+        } else {
+            notifyPage("error", "Allow the Phone permission to make calls (Settings > Apps > Shop Caller > Permissions).");
+        }
+    }
+
+    // ---------------------------------------------------------------- the call
+
+    private void fetchAndDial(String shopId) {
+        Executor bg = r -> new Thread(r, "sim-dial").start();
+        bg.execute(() -> {
+            try {
+                JSONObject res = post("/api/staff/shops/" + Uri.encode(shopId) + "/sim-dial", "{}");
+                String num = res.getString("number");
+                long id = res.getLong("dial_id");
+                ui.post(() -> dial(num, id));
+            } catch (Exception e) {
+                ui.post(() -> notifyPage("error", e.getMessage()));
+            }
+        });
+    }
+
+    private void dial(String num, long id) {
+        number = num;
+        dialId = id;
+        callStartedAt = System.currentTimeMillis();
+        sawOffhook = false;
+        inCall = true;
+        listenForCallState();
+        try {
+            Intent i = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num)));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(i);
+        } catch (Exception e) {
+            finishCall(false);
+            notifyPage("error", "This phone could not start the call");
+            return;
+        }
+        notifyPage("dialing", null);
+        // Android shows its own call screen first: bring ours back on top of it.
+        ui.postDelayed(this::bringAppToFront, 1200);
+        ui.postDelayed(this::bringAppToFront, 2800);
+        // Never connected (no SIM, airplane mode, call blocked): give up after 25s.
+        ui.postDelayed(() -> { if (inCall && !sawOffhook) callEnded(); }, 25000);
+    }
+
+    private void bringAppToFront() {
+        if (!inCall) return;
+        try {
+            ActivityManager am = (ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) am.moveTaskToFront(activity.getTaskId(), 0);
+        } catch (Exception ignored) { }
+        try {
+            Intent i = new Intent(activity, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            activity.startActivity(i);
+        } catch (Exception ignored) { }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void listenForCallState() {
+        telephony = (TelephonyManager) activity.getSystemService(Context.TELEPHONY_SERVICE);
+        if (telephony == null) return;
+        if (Build.VERSION.SDK_INT >= 31) {
+            Executor main = activity.getMainExecutor();
+            class Cb extends TelephonyCallback implements TelephonyCallback.CallStateListener {
+                @Override public void onCallStateChanged(int state) { onState(state); }
+            }
+            Cb cb = new Cb();
+            telephony.registerTelephonyCallback(main, cb);
+            listener = cb;
+        } else {
+            PhoneStateListener l = new PhoneStateListener() {
+                @Override public void onCallStateChanged(int state, String n) { onState(state); }
+            };
+            telephony.listen(l, PhoneStateListener.LISTEN_CALL_STATE);
+            listener = l;
+        }
+    }
+
+    private void onState(int state) {
+        if (!inCall) return;
+        if (state == TelephonyManager.CALL_STATE_OFFHOOK && !sawOffhook) {
+            sawOffhook = true;
+            offhookAt = System.currentTimeMillis();
+        } else if (state == TelephonyManager.CALL_STATE_IDLE && sawOffhook) {
+            callEnded();
+        }
+    }
+
+    private void callEnded() {
+        if (!inCall) return;
+        long seconds = sawOffhook ? Math.max(0, (System.currentTimeMillis() - offhookAt) / 1000) : 0;
+        finishCall(true);
+        setSpeaker(false);
+        bringAppToFront();
+        notifyPage("ended", String.valueOf(seconds));
+        final long id = dialId;
+        new Thread(() -> {
+            try { post("/api/staff/dials/" + id + "/end", "{\"duration\":" + seconds + "}"); } catch (Exception ignored) { }
+        }, "dial-end").start();
+        // The phone writes the call log a moment after the call ends: clean it a few times.
+        ui.postDelayed(this::removeFromCallLog, 1500);
+        ui.postDelayed(this::removeFromCallLog, 5000);
+        ui.postDelayed(this::removeFromCallLog, 12000);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void finishCall(boolean keepNumberForCleanup) {
+        inCall = false;
+        if (telephony != null && listener != null) {
+            if (Build.VERSION.SDK_INT >= 31) telephony.unregisterTelephonyCallback((TelephonyCallback) listener);
+            else telephony.listen((PhoneStateListener) listener, PhoneStateListener.LISTEN_NONE);
+        }
+        listener = null;
+        if (!keepNumberForCleanup) number = null;
+    }
+
+    /** Deletes this call from the phone's call history, matching the last 10 digits and the call time. */
+    private void removeFromCallLog() {
+        if (number == null) return;
+        if (!has(Manifest.permission.READ_CALL_LOG) || !has(Manifest.permission.WRITE_CALL_LOG)) return;
+        String digits = number.replaceAll("\\D", "");
+        String last10 = digits.length() > 10 ? digits.substring(digits.length() - 10) : digits;
+        ContentResolver cr = activity.getContentResolver();
+        try (Cursor c = cr.query(CallLog.Calls.CONTENT_URI, new String[]{CallLog.Calls._ID, CallLog.Calls.NUMBER},
+                CallLog.Calls.DATE + " >= ?", new String[]{String.valueOf(callStartedAt - 60000)}, null)) {
+            if (c == null) return;
+            while (c.moveToNext()) {
+                String n = c.getString(1);
+                if (n != null && n.replaceAll("\\D", "").endsWith(last10)) {
+                    cr.delete(CallLog.Calls.CONTENT_URI, CallLog.Calls._ID + " = ?", new String[]{c.getString(0)});
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private void notifyPage(String state, String info) {
+        String js = "window.ShopCallerCall && window.ShopCallerCall.onState(" + JSONObject.quote(state) + ","
+            + (info == null ? "null" : JSONObject.quote(info)) + ")";
+        ui.post(() -> web.evaluateJavascript(js, null));
+    }
+
+    /** POST to our own server with the WebView's login cookie. Throws with the server's error message. */
+    private JSONObject post(String path, String body) throws Exception {
+        HttpURLConnection con = (HttpURLConnection) new URL(base + path).openConnection();
+        con.setRequestMethod("POST");
+        con.setConnectTimeout(15000);
+        con.setReadTimeout(15000);
+        con.setDoOutput(true);
+        con.setRequestProperty("Content-Type", "application/json");
+        con.setRequestProperty("X-ShopCaller-App", "1");
+        String cookie = CookieManager.getInstance().getCookie(base);
+        if (cookie != null) con.setRequestProperty("Cookie", cookie);
+        try (OutputStream o = con.getOutputStream()) { o.write(body.getBytes(StandardCharsets.UTF_8)); }
+        int code = con.getResponseCode();
+        InputStream in = code < 400 ? con.getInputStream() : con.getErrorStream();
+        String text = "";
+        if (in != null) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            int r;
+            while ((r = in.read(b)) > 0) buf.write(b, 0, r);
+            in.close();
+            text = buf.toString("UTF-8");
+        }
+        JSONObject json = text.isEmpty() ? new JSONObject() : new JSONObject(text);
+        if (code >= 400) throw new Exception(json.optString("error", "Could not start the call (" + code + ")"));
+        return json;
+    }
+}

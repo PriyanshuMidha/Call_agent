@@ -9,9 +9,11 @@
 //   exotel - real calls. Set EXOTEL_SID, EXOTEL_API_KEY, EXOTEL_API_TOKEN, EXOTEL_CALLER_ID
 //            (your ExoPhone virtual number) and optionally EXOTEL_SUBDOMAIN (default api.exotel.com;
 //            use api.in.exotel.com for the Mumbai cluster).
-//   demo   - no call is placed. Used automatically when the Exotel settings are missing.
+//   sim    - free: the Android app calls from the employee's own SIM and shows its own call screen.
+//            The number goes only to the app's native code, never to the web page. Default without Exotel.
+//   demo   - no call is placed (tests).
 
-const PROVIDER = process.env.CALL_PROVIDER || (process.env.EXOTEL_SID ? 'exotel' : 'demo');
+const PROVIDER = process.env.CALL_PROVIDER || (process.env.EXOTEL_SID ? 'exotel' : 'sim');
 
 // Exotel wants plain digits with a leading 0 or country code, e.g. 09876543210.
 function dialable(phone) {
@@ -65,4 +67,12 @@ async function placeCall(opts) {
   return { provider: 'demo', sid: `demo-${Date.now()}`, status: 'demo' };
 }
 
-module.exports = { PROVIDER, placeCall, maskPhone, dialable };
+// What the phone dials for SIM calls: +<country><number>, e.g. +919573542353 (10 digits get +91).
+function simNumber(phone) {
+  const d = String(phone || '').replace(/\D/g, '');
+  if (d.length === 10) return `+91${d}`;
+  if (d.length === 11 && d.startsWith('0')) return `+91${d.slice(1)}`;
+  return `+${d}`;
+}
+
+module.exports = { PROVIDER, placeCall, maskPhone, dialable, simNumber };

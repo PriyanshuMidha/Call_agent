@@ -91,24 +91,125 @@ $('list').addEventListener('click', (e) => {
   if (log) openResult(Number(log.dataset.log), false);
 });
 
-// Masked call: the server asks the calling service to ring THIS phone from the office number,
-// then connects the shop. The shop's real number never reaches this phone or its call log.
-async function dial(btn) {
+// Call button: confirm popup first, then the call.
+function dial(btn) {
   const id = Number(btn.dataset.call);
-  const label = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '📞 Connecting…';
+  const s = shops.find((x) => x.id === id);
+  if (!s) return;
+  openModal(`
+    <div class="modal-body confirm-call">
+      <div class="cc-icon">📞</div>
+      <h3>Call ${esc(s.name)}?</h3>
+      <div class="cc-num">${esc(s.phone_masked)}</div>
+      <div class="muted small">${esc(s.city)}</div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="button" class="btn call-go" id="call-go">📞 Call</button>
+    </div>`);
+  document.activeElement.blur();
+  $('call-go').addEventListener('click', () => {
+    closeModal();
+    if (meta.call_mode === 'sim') simCall(s);
+    else bridgeCall(s);
+  });
+}
+
+// ---- Free SIM calling (Android app) ----
+// The app's native code fetches the number from the server and dials it from the employee's SIM, then
+// brings this page back and reports what happens through window.ShopCallerCall.onState().
+const inApp = () => typeof window.ShopCallerNative !== 'undefined';
+let activeCall = null; // { shop, started, timer, speaker }
+
+function simCall(s) {
+  if (!inApp()) {
+    toast('Calls work in the Shop Caller Android app. Open the app to call.', true);
+    return;
+  }
+  activeCall = { shop: s, started: null, timer: null, speaker: false };
+  showCallScreen('Calling…');
+  window.ShopCallerNative.call(String(s.id));
+}
+
+function showCallScreen(state) {
+  const c = activeCall;
+  let el = $('callscreen');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'callscreen';
+    document.body.appendChild(el);
+  }
+  el.innerHTML = `
+    <div class="cs-top">
+      <div class="cs-avatar">${esc((c.shop.name || '?').trim().charAt(0).toUpperCase())}</div>
+      <div class="cs-name">${esc(c.shop.name)}</div>
+      <div class="cs-num">${esc(c.shop.phone_masked)}</div>
+      <div class="cs-state" id="cs-state">${esc(state)}</div>
+    </div>
+    <div class="cs-actions">
+      <button type="button" class="cs-btn ${c.speaker ? 'on' : ''}" id="cs-speaker"><span>🔊</span>Speaker</button>
+      <button type="button" class="cs-btn end" id="cs-end"><span><svg viewBox="0 0 24 24" width="30" height="30" style="transform:rotate(135deg)"><path fill="#fff" d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg></span>End</button>
+    </div>`;
+  $('cs-speaker').addEventListener('click', () => {
+    c.speaker = !c.speaker;
+    window.ShopCallerNative.setSpeaker(c.speaker);
+    $('cs-speaker').classList.toggle('on', c.speaker);
+  });
+  $('cs-end').addEventListener('click', () => {
+    if (window.ShopCallerNative.endCall()) {
+      $('cs-state').textContent = 'Ending…';
+    } else {
+      toast('This phone does not let apps end calls. End it from the call notification at the top.', true);
+    }
+  });
+}
+
+function fmtDuration(sec) {
+  return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+}
+
+function closeCallScreen() {
+  if (activeCall && activeCall.timer) clearInterval(activeCall.timer);
+  const el = $('callscreen');
+  if (el) el.remove();
+}
+
+// Called by the Android app: state is 'dialing', 'error' or 'ended'.
+window.ShopCallerCall = {
+  onState(state, info) {
+    const c = activeCall;
+    if (!c) return;
+    if (state === 'dialing') {
+      c.started = Date.now();
+      const st = $('cs-state');
+      if (st) st.textContent = '00:00';
+      c.timer = setInterval(() => {
+        const el = $('cs-state');
+        if (el) el.textContent = fmtDuration(Math.floor((Date.now() - c.started) / 1000));
+      }, 1000);
+    } else if (state === 'error') {
+      closeCallScreen();
+      activeCall = null;
+      toast(info || 'Could not place the call', true);
+    } else if (state === 'ended') {
+      const shopId = c.shop.id;
+      closeCallScreen();
+      activeCall = null;
+      openResult(shopId, true);
+    }
+  },
+};
+
+// ---- Masked calling through Exotel (or demo mode) ----
+async function bridgeCall(s) {
   try {
-    const r = await api(`/api/staff/shops/${id}/dial`, { method: 'POST' });
+    const r = await api(`/api/staff/shops/${s.id}/dial`, { method: 'POST' });
     toast(r.demo
       ? 'Demo mode: no real call. With calling set up, your phone rings from the office number.'
       : 'Your phone will ring from the office number. Pick up to talk to the shop.');
-    openResult(id, true);
+    openResult(s.id, true);
   } catch (e) {
     toast(e.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = label;
   }
 }
 

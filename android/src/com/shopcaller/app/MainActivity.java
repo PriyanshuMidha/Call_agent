@@ -24,6 +24,7 @@ import android.webkit.WebViewClient;
 public class MainActivity extends Activity {
     private WebView web;
     private String home;
+    private SimCaller simCaller;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -43,6 +44,10 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setUserAgentString(s.getUserAgentString() + " ShopCallerApp/1.0");
         CookieManager.getInstance().setAcceptCookie(true);
+
+        // Free SIM calling: the page calls ShopCallerNative.call(shopId); see SimCaller.java.
+        simCaller = new SimCaller(this, web, home);
+        web.addJavascriptInterface(simCaller, "ShopCallerNative");
 
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -74,6 +79,12 @@ public class MainActivity extends Activity {
 
         if (saved != null) web.restoreState(saved);
         else web.loadUrl(home);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        simCaller.onPermissionResult(requestCode);
     }
 
     @Override

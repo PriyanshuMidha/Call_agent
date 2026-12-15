@@ -429,3 +429,31 @@ body.shielded > header, body.shielded > main, body.shielded #modal, body.shielde
   body.secure > * { display: none !important; }
   body.secure::after { content: "Printing is disabled"; display: block; padding: 40px; font: 20px sans-serif; }
 }
+
+/* ---------- call: confirm popup + in-app call screen ---------- */
+.confirm-call { text-align: center; padding-top: 26px; }
+.confirm-call .cc-icon { width: 56px; height: 56px; margin: 0 auto 10px; border-radius: 50%; background: #e7f6ec;
+  display: flex; align-items: center; justify-content: center; font-size: 26px; }
+.confirm-call h3 { margin: 0 0 6px; font-size: 18px; }
+.confirm-call .cc-num { font-size: 20px; font-weight: 650; letter-spacing: .5px; margin-bottom: 2px; }
+.btn.call-go { background: var(--green); border-color: var(--green); color: #fff; font-weight: 650; }
+
+#callscreen {
+  position: fixed; inset: 0; z-index: 120; display: flex; flex-direction: column; justify-content: space-between;
+  background: linear-gradient(180deg, #1f2a5a 0%, #121833 100%); color: #fff;
+  padding: calc(60px + env(safe-area-inset-top)) 24px calc(48px + env(safe-area-inset-bottom));
+}
+#callscreen .cs-top { text-align: center; }
+#callscreen .cs-avatar { width: 92px; height: 92px; margin: 0 auto 18px; border-radius: 50%; background: #3b4cca;
+  display: flex; align-items: center; justify-content: center; font-size: 40px; font-weight: 700; }
+#callscreen .cs-name { font-size: 24px; font-weight: 650; }
+#callscreen .cs-num { font-size: 17px; opacity: .8; margin-top: 6px; letter-spacing: .5px; }
+#callscreen .cs-state { font-size: 16px; opacity: .75; margin-top: 14px; font-variant-numeric: tabular-nums; }
+#callscreen .cs-actions { display: flex; justify-content: center; gap: 48px; }
+#callscreen .cs-btn { display: flex; flex-direction: column; align-items: center; gap: 8px; background: none; border: 0;
+  color: #fff; font: inherit; font-size: 13px; cursor: pointer; }
+#callscreen .cs-btn span { width: 68px; height: 68px; border-radius: 50%; background: rgba(255,255,255,.14);
+  display: flex; align-items: center; justify-content: center; font-size: 28px; }
+#callscreen .cs-btn.on span { background: #fff; }
+#callscreen .cs-btn.end span { background: #e5484d; }
+body.shielded #callscreen { filter: blur(16px); }

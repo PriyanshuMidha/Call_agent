@@ -132,3 +132,20 @@ Output: `android/build/ShopCaller.apk`. Send it to employees (WhatsApp/Drive); t
   Every later version must be signed with the same key, or phones refuse the update.
 - For a new version: raise `versionCode` in `android/AndroidManifest.xml`, rebuild, send the new APK.
 - Testing on the same Wi-Fi before the site is online: `APP_URL=http://<this computer's Wi-Fi IP>:3000`.
+
+## Free SIM calling (default, Android app)
+
+Without Exotel keys, calls go from the employee's own SIM, inside the Android app (`android/.../SimCaller.java`):
+
+1. Tap **Call** -> popup "Call <shop>? +91 96••• ••020" -> **Call**.
+2. The app's native code (not the web page) gets the number from `POST /api/staff/shops/:id/sim-dial`
+   (needs the app's `X-ShopCaller-App` header; logged; one call per 10 s), dials it, and brings the
+   app's own call screen back on top: shop name, masked number, timer, **Speaker**, **End**.
+3. When the call ends: the call is deleted from the phone's call history, the talk time is saved,
+   and the "How did the call go?" form opens.
+
+First call asks for the **Phone** and **Call logs** permissions. On the plain website, Call says to use the app.
+
+Limits: Android's own call screen flashes for about a second, the ongoing-call notification can show the
+number, the shop sees the employee's own number, and there's no Mute button. For full masking, add Exotel
+keys (`CALL_PROVIDER` switches automatically) or set `CALL_PROVIDER=sim|exotel` in `.env`.

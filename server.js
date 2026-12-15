@@ -132,7 +132,7 @@ app.get('/api/me', requireLogin, (req, res) => res.json(publicUser(req.user)));
 
 app.get('/api/meta', requireLogin, (req, res) => {
   const cities = [...new Set(db.shops.map((s) => s.city))].sort();
-  res.json({ outcomes: OUTCOMES, cities });
+  res.json({ outcomes: OUTCOMES, cities, call_mode: calling.PROVIDER });
 });
 
 // ---------- admin: staff ----------
@@ -484,29 +484,63 @@ staff.get('/shops/:id', (req, res) => {
 
 // Masked call: the provider rings the employee from the company number, then joins the shop.
 const lastDial = new Map(); // employee id -> time, to stop accidental double taps / abuse
+function dialWait(req, res) {
+  const wait = 10000 - (Date.now() - (lastDial.get(req.user.id) || 0));
+  if (wait > 0) { res.status(429).json({ error: `Wait ${Math.ceil(wait / 1000)}s before the next call` }); return true; }
+  lastDial.set(req.user.id, Date.now());
+  return false;
+}
+
+function logDial(s, req, provider, sid, status) {
+  const dial = {
+    id: db.nextId('dials'), shop_id: s.id, staff_id: req.user.id, provider,
+    sid, status, duration: null, created_at: new Date().toISOString(),
+  };
+  db.dials.push(dial);
+  db.save();
+  return dial;
+}
+
 staff.post('/shops/:id/dial', async (req, res) => {
   const s = myShop(req, res);
   if (!s) return;
+  if (calling.PROVIDER === 'sim') return bad(res, 'Calls work in the Shop Caller Android app. Open the app to call.');
   if (!validPhone(req.user.phone)) return bad(res, 'Your phone number is missing. Ask your admin to add it.');
-  const wait = 10000 - (Date.now() - (lastDial.get(req.user.id) || 0));
-  if (wait > 0) return res.status(429).json({ error: `Wait ${Math.ceil(wait / 1000)}s before the next call` });
-  lastDial.set(req.user.id, Date.now());
+  if (dialWait(req, res)) return;
 
   const base = process.env.PUBLIC_URL;
   const statusUrl = base ? `${base.replace(/\/$/, '')}/api/calling/status?token=${CALLBACK_TOKEN}` : null;
   try {
     const r = await calling.placeCall({ agentPhone: req.user.phone, shopPhone: s.phone, statusUrl });
-    const dial = {
-      id: db.nextId('dials'), shop_id: s.id, staff_id: req.user.id, provider: r.provider,
-      sid: r.sid, status: r.status, duration: null, created_at: new Date().toISOString(),
-    };
-    db.dials.push(dial);
-    db.save();
+    const dial = logDial(s, req, r.provider, r.sid, r.status);
     res.json({ ok: true, demo: r.provider === 'demo', dial_id: dial.id });
   } catch (e) {
     lastDial.delete(req.user.id);
     res.status(502).json({ error: e.message });
   }
+});
+
+// Free SIM calling: ONLY the Android app's native code calls this (it sends X-ShopCaller-App), and it
+// dials the number itself. The web page never sees it. Each reveal is logged and rate-limited.
+staff.post('/shops/:id/sim-dial', (req, res) => {
+  const s = myShop(req, res);
+  if (!s) return;
+  if (calling.PROVIDER !== 'sim') return bad(res, 'SIM calling is turned off');
+  if (req.get('X-ShopCaller-App') !== '1') return res.status(403).json({ error: 'Calls work only in the Shop Caller app' });
+  if (dialWait(req, res)) return;
+  const dial = logDial(s, req, 'sim', null, 'started');
+  res.json({ dial_id: dial.id, number: calling.simNumber(s.phone) });
+});
+
+// The app reports when a call ends, so the admin can see real talk time.
+staff.post('/dials/:id/end', (req, res) => {
+  const d = db.dials.find((x) => x.id === Number(req.params.id) && x.staff_id === req.user.id);
+  if (!d) return res.status(404).json({ error: 'Call not found' });
+  const dur = Math.round(Number((req.body || {}).duration));
+  d.status = 'ended';
+  d.duration = Number.isFinite(dur) ? Math.min(Math.max(dur, 0), 86400) : null;
+  db.save();
+  res.json({ ok: true });
 });
 
 staff.post('/shops/:id/calls', (req, res) => {
