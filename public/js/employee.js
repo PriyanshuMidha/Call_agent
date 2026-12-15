@@ -94,27 +94,46 @@ $('list').addEventListener('click', (e) => {
 });
 
 // Call button: confirm popup first, then the call.
+// Dual-SIM phones (Android app) get one button per SIM; the last SIM used is remembered and shown first.
+function phoneSims() {
+  try {
+    if (meta.call_mode !== 'sim' || !window.ShopCallerNative || !window.ShopCallerNative.getSims) return [];
+    const list = JSON.parse(window.ShopCallerNative.getSims() || '[]');
+    return Array.isArray(list) && list.length > 1 ? list : [];
+  } catch (e) { return []; }
+}
+
 function dial(btn) {
   const id = Number(btn.dataset.call);
   const s = shops.find((x) => x.id === id);
   if (!s) return;
+  const sims = phoneSims();
+  const last = localStorage.getItem('sc_sim');
+  const buttons = sims.length
+    ? sims.map((m) => `<button type="button" class="btn call-go sim-go${m.key === last ? ' last' : ''}" data-sim="${esc(m.key)}">
+         📞 SIM ${esc(String(m.slot))}${m.name ? `<span class="sim-name">${esc(m.name)}</span>` : ''}</button>`).join('')
+    : '<button type="button" class="btn call-go" data-sim="">📞 Call</button>';
   openModal(`
     <div class="modal-body confirm-call">
       <div class="cc-icon">📞</div>
       <h3>Call ${esc(s.name)}?</h3>
       <div class="cc-num">${esc(s.phone_masked)}</div>
       <div class="muted small">${esc(s.city)}</div>
+      ${sims.length ? '<div class="muted small sim-hint">Choose the SIM to call from</div>' : ''}
     </div>
-    <div class="modal-foot">
-      <button type="button" class="btn" data-close>Cancel</button>
-      <button type="button" class="btn call-go" id="call-go">📞 Call</button>
+    <div class="modal-foot${sims.length ? ' sim-foot' : ''}">
+      ${sims.length ? '' : '<button type="button" class="btn" data-close>Cancel</button>'}
+      ${buttons}
+      ${sims.length ? '<button type="button" class="btn sim-cancel" data-close>Cancel</button>' : ''}
     </div>`);
   document.activeElement.blur();
-  $('call-go').addEventListener('click', () => {
+  document.querySelectorAll('#modal [data-sim]').forEach((b) => b.addEventListener('click', () => {
+    const sim = b.dataset.sim;
+    if (sim) localStorage.setItem('sc_sim', sim);
     closeModal();
-    if (meta.call_mode === 'sim') simCall(s);
+    if (meta.call_mode === 'sim') simCall(s, sim);
     else bridgeCall(s);
-  });
+  }));
 }
 
 // ---- Free SIM calling (Android app) ----
@@ -123,14 +142,15 @@ function dial(btn) {
 const inApp = () => typeof window.ShopCallerNative !== 'undefined';
 let activeCall = null; // { shop, started, timer, speaker }
 
-function simCall(s) {
+function simCall(s, sim) {
   if (!inApp()) {
     toast('Calls work in the Shop Caller Android app. Open the app to call.', true);
     return;
   }
   activeCall = { shop: s, started: null, timer: null, speaker: false };
   showCallScreen('Calling…');
-  if (window.ShopCallerNative.callShop) window.ShopCallerNative.callShop(String(s.id), s.name, s.phone_masked);
+  if (sim && window.ShopCallerNative.callShopSim) window.ShopCallerNative.callShopSim(String(s.id), s.name, s.phone_masked, sim);
+  else if (window.ShopCallerNative.callShop) window.ShopCallerNative.callShop(String(s.id), s.name, s.phone_masked);
   else window.ShopCallerNative.call(String(s.id)); // older app versions
 }
 

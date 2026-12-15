@@ -470,3 +470,13 @@ body.shielded #callscreen { filter: blur(16px); }
 }
 #ptr.ready { color: var(--brand); }
 #ptr.spinning svg { animation: spin .8s linear infinite; }
+
+/* SIM 1 / SIM 2 choice in the call popup */
+.confirm-call .sim-hint { margin-top: 12px; }
+.modal-foot.sim-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.modal-foot.sim-foot .sim-cancel { grid-column: 1 / -1; }
+.btn.sim-go { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  height: auto; min-height: 64px; padding: 10px 8px; line-height: 1.2; font-size: 17px; border-width: 2px; }
+.btn.sim-go .sim-name { font-size: 12px; font-weight: 500; opacity: .9; }
+.btn.sim-go:not(.last) { background: #fff; color: var(--green); }
+.btn.sim-go.last { box-shadow: 0 0 0 3px #cdeed8; }

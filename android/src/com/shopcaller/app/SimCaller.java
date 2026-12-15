@@ -25,10 +25,13 @@ import android.telecom.TelecomManager;
 import android.telephony.PhoneStateListener;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
+import android.telephony.SubscriptionManager;
+import android.telephony.SubscriptionInfo;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -67,6 +70,7 @@ public class SimCaller {
     private long dialElapsed;
     private boolean appVisible = true;
     private CallCover cover;
+    private String chosenSim; // PhoneAccountHandle id picked in the popup, or null = phone default
     private String number;
     private long dialId;
     private long callStartedAt;
@@ -101,6 +105,61 @@ public class SimCaller {
     // ---------------------------------------------------------------- called from the web page
 
     /** Same as call(), plus the name and masked number for the cover screen. */
+    /**
+     * The SIMs this phone can call with, for the SIM 1 / SIM 2 buttons:
+     * [{"key": "...", "slot": 1, "name": "Jio"}, ...] sorted by slot. Empty when there is only one SIM,
+     * or the phone permission hasn't been given yet (then the popup shows a single Call button).
+     */
+    @JavascriptInterface
+    public String getSims() {
+        JSONArray out = new JSONArray();
+        try {
+            if (!has(Manifest.permission.READ_PHONE_STATE)) return "[]";
+            TelecomManager tm = (TelecomManager) activity.getSystemService(Context.TELECOM_SERVICE);
+            List<PhoneAccountHandle> all = tm.getCallCapablePhoneAccounts();
+            if (all == null || all.size() < 2) return "[]";
+            TelephonyManager tel = (TelephonyManager) activity.getSystemService(Context.TELEPHONY_SERVICE);
+            SubscriptionManager subs = (SubscriptionManager) activity.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
+            List<JSONObject> rows = new ArrayList<>();
+            int n = 0;
+            for (PhoneAccountHandle h : all) {
+                n++;
+                int slot = n;
+                String name = null;
+                try {
+                    if (Build.VERSION.SDK_INT >= 30 && tel != null && subs != null) {
+                        SubscriptionInfo info = subs.getActiveSubscriptionInfo(tel.getSubscriptionId(h));
+                        if (info != null) {
+                            slot = info.getSimSlotIndex() + 1;
+                            CharSequence c = info.getDisplayName();
+                            if (c == null || c.length() == 0) c = info.getCarrierName();
+                            if (c != null) name = c.toString();
+                        }
+                    }
+                } catch (Exception ignored) { }
+                if (name == null) {
+                    PhoneAccount acc = tm.getPhoneAccount(h);
+                    if (acc != null && acc.getLabel() != null) name = acc.getLabel().toString();
+                }
+                JSONObject o = new JSONObject();
+                o.put("key", h.getId());
+                o.put("slot", slot);
+                o.put("name", name == null ? "" : name);
+                rows.add(o);
+            }
+            rows.sort((a, b) -> Integer.compare(a.optInt("slot"), b.optInt("slot")));
+            for (JSONObject o : rows) out.put(o);
+        } catch (Exception ignored) { return "[]"; }
+        return out.toString();
+    }
+
+    /** Same as callShop(), on a chosen SIM (key from getSims()). */
+    @JavascriptInterface
+    public void callShopSim(String shopId, String name, String masked, String simKey) {
+        chosenSim = simKey == null || simKey.isEmpty() ? null : simKey;
+        callShop(shopId, name, masked);
+    }
+
     @JavascriptInterface
     public void callShop(String shopId, String name, String masked) {
         shopName = name == null ? "" : name;
@@ -298,7 +357,12 @@ public class SimCaller {
                 Bundle extras = new Bundle();
                 PhoneAccountHandle sim = null;
                 try {
-                    sim = tm.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL);
+                    if (chosenSim != null) { // picked in the popup
+                        for (PhoneAccountHandle h : tm.getCallCapablePhoneAccounts())
+                            if (chosenSim.equals(h.getId())) { sim = h; break; }
+                    }
+                    chosenSim = null;
+                    if (sim == null) sim = tm.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL);
                     if (sim == null) {
                         List<PhoneAccountHandle> all = tm.getCallCapablePhoneAccounts();
                         if (all != null && all.size() == 1) sim = all.get(0); // only one SIM: use it
