@@ -167,3 +167,13 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
     });
   });
 })();
+
+// ---- Keep the (free-plan) server awake while the app is open ---------------------------------
+// Render's free plan sleeps after 15 minutes without requests, and the first request after that
+// takes 30-60s (a call would hang that long). A tiny request every 4 minutes while the page is
+// on screen, and one as soon as it comes back on screen, keeps it awake during working hours.
+(function keepAwake() {
+  const ping = () => { if (document.visibilityState === 'visible') fetch('/api/meta', { cache: 'no-store' }).catch(() => {}); };
+  setInterval(ping, 4 * 60 * 1000);
+  document.addEventListener('visibilitychange', ping);
+})();

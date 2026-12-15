@@ -13,6 +13,9 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
+import android.telecom.PhoneAccountHandle;
+import android.telecom.PhoneAccount;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -265,24 +268,55 @@ public class SimCaller {
         sawOffhook = false;
         inCall = true;
         listenForCallState();
-        try {
-            Intent i = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num)));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity.startActivity(i);
-        } catch (Exception e) {
+        if (!placeCall(num)) {
             finishCall(false);
             notifyPage("error", "This phone could not start the call");
             return;
         }
         dialElapsed = SystemClock.elapsedRealtime();
         notifyPage("dialing", null);
-        // Second layer: if the phone keeps its own call page on top, cover it with ours.
-        for (long ms : new long[]{700, 1500, 3000, 6000}) ui.postDelayed(this::coverIfHidden, ms);
-        // Android shows its own call screen first: bring ours back on top of it, quickly and a few times
-        // (phones differ in how fast their call screen opens).
-        for (long ms : new long[]{250, 600, 1000, 1600, 2500, 4000}) ui.postDelayed(this::bringAppToFront, ms);
-        // Never connected (no SIM, airplane mode, call blocked): give up after 25s.
-        ui.postDelayed(() -> { if (inCall && !sawOffhook) callEnded(); }, 25000);
+        // Our screen comes back on top only once the call has really started (OFFHOOK, see onState).
+        // Doing it earlier hid the phone's "Call with SIM 1 / SIM 2?" question, so the call never started.
+        // Not started within 60s (SIM question ignored, no signal, airplane mode): give up.
+        ui.postDelayed(() -> {
+            if (inCall && !sawOffhook) {
+                finishCall(false);
+                notifyPage("error", "The call didn't start. Check the SIM / signal and try again.");
+            }
+        }, 60000);
+    }
+
+    /**
+     * Starts the SIM call. Uses the phone's default calling SIM directly when there is one (no "which SIM?"
+     * question); otherwise Android asks, and nothing of ours covers that question.
+     */
+    private boolean placeCall(String num) {
+        Uri uri = Uri.fromParts("tel", num, null);
+        try {
+            TelecomManager tm = (TelecomManager) activity.getSystemService(Context.TELECOM_SERVICE);
+            if (tm != null) {
+                Bundle extras = new Bundle();
+                PhoneAccountHandle sim = null;
+                try {
+                    sim = tm.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL);
+                    if (sim == null) {
+                        List<PhoneAccountHandle> all = tm.getCallCapablePhoneAccounts();
+                        if (all != null && all.size() == 1) sim = all.get(0); // only one SIM: use it
+                    }
+                } catch (SecurityException ignored) { }
+                if (sim != null) extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, sim);
+                tm.placeCall(uri, extras);
+                return true;
+            }
+        } catch (Exception ignored) { }
+        try { // fallback: the classic way
+            Intent i = new Intent(Intent.ACTION_CALL, uri);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** Called by MainActivity when the app comes on screen / leaves it. */
@@ -342,6 +376,10 @@ public class SimCaller {
         if (state == TelephonyManager.CALL_STATE_OFFHOOK && !sawOffhook) {
             sawOffhook = true;
             offhookAt = System.currentTimeMillis();
+            // The call is really going now: bring our call screen back over the phone's own, quickly and a few
+            // times (phones differ in how fast theirs opens); cover it if the phone won't let us come back.
+            for (long ms : new long[]{150, 500, 1000, 1600, 2500, 4000}) ui.postDelayed(this::bringAppToFront, ms);
+            for (long ms : new long[]{700, 1500, 3000, 6000}) ui.postDelayed(this::coverIfHidden, ms);
         } else if (state == TelephonyManager.CALL_STATE_IDLE && sawOffhook) {
             callEnded();
         }
@@ -419,8 +457,8 @@ public class SimCaller {
     private JSONObject post(String path, String body) throws Exception {
         HttpURLConnection con = (HttpURLConnection) new URL(base + path).openConnection();
         con.setRequestMethod("POST");
-        con.setConnectTimeout(15000);
-        con.setReadTimeout(15000);
+        con.setConnectTimeout(30000);
+        con.setReadTimeout(75000); // the free server can take up to a minute to wake up
         con.setDoOutput(true);
         con.setRequestProperty("Content-Type", "application/json");
         con.setRequestProperty("X-ShopCaller-App", "1");

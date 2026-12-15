@@ -499,7 +499,7 @@ staff.get('/shops/:id', (req, res) => {
 // Masked call: the provider rings the employee from the company number, then joins the shop.
 const lastDial = new Map(); // employee id -> time, to stop accidental double taps / abuse
 function dialWait(req, res) {
-  const wait = 10000 - (Date.now() - (lastDial.get(req.user.id) || 0));
+  const wait = 5000 - (Date.now() - (lastDial.get(req.user.id) || 0)); // stops accidental double taps
   if (wait > 0) { res.status(429).json({ error: `Wait ${Math.ceil(wait / 1000)}s before the next call` }); return true; }
   lastDial.set(req.user.id, Date.now());
   return false;
