@@ -127,7 +127,16 @@ public class SimCaller {
                 //noinspection deprecation
                 return tm != null && tm.endCall();
             }
-        } catch (Exception ignored) { }
+            if (Build.VERSION.SDK_INT < 28) {
+                // Android 8.0/8.1 have no public way to end a call; the phone's own internal one works there
+                // (needs CALL_PHONE, which we have). Android 9+ uses TelecomManager above.
+                TelephonyManager t = (TelephonyManager) activity.getSystemService(Context.TELEPHONY_SERVICE);
+                java.lang.reflect.Method get = TelephonyManager.class.getDeclaredMethod("getITelephony");
+                get.setAccessible(true);
+                Object it = get.invoke(t);
+                return (Boolean) it.getClass().getMethod("endCall").invoke(it);
+            }
+        } catch (Throwable ignored) { }
         return false;
     }
 
@@ -171,6 +180,8 @@ public class SimCaller {
      * Returns true when it is already allowed; otherwise explains, opens the setting, and returns false.
      */
     private boolean askOverlayIfNeeded(String shopId) {
+        // Android 9 and older don't block an app from coming back to the front, so no extra permission needed.
+        if (Build.VERSION.SDK_INT < 29) return true;
         if (Settings.canDrawOverlays(activity)) return true;
         pendingOverlayShopId = shopId;
         new AlertDialog.Builder(activity)
