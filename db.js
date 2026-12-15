@@ -84,7 +84,11 @@ async function writeChanges() {
       snapshot[t] = next;
     }
   }
-  jobs.push(mongo.db.collection('meta').updateOne({ _id: 'seq' }, { $set: { seq: data.seq } }, { upsert: true }));
+  // $max: the counter only ever goes up, so a second server with an older copy can't wind it back
+  // (which would hand out an id that is already used and overwrite that record).
+  const seqMax = {};
+  for (const [k, v] of Object.entries(data.seq)) seqMax[`seq.${k}`] = v;
+  jobs.push(mongo.db.collection('meta').updateOne({ _id: 'seq' }, { $max: seqMax }, { upsert: true }));
   await Promise.all(jobs);
 }
 
