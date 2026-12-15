@@ -8,7 +8,7 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-COPY server.js db.js calling.js outcomes.js seed.js set-admin-password.js ./
+COPY server.js db.js calling.js outcomes.js seed.js set-admin-password.js session-store.js ./
 COPY public ./public
 COPY test ./test
 

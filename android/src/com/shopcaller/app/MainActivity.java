@@ -94,8 +94,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (simCaller != null) { simCaller.setVisible(true); simCaller.onResume(); }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        if (simCaller != null) simCaller.setVisible(false);
         CookieManager.getInstance().flush(); // stay logged in after the app is closed
     }
 

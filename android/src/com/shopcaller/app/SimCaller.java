@@ -3,6 +3,7 @@ package com.shopcaller.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -14,7 +15,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.CallLog;
+import android.provider.Settings;
 import android.telecom.TelecomManager;
 import android.telephony.PhoneStateListener;
 import android.telephony.TelephonyCallback;
@@ -28,7 +31,10 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -52,6 +58,12 @@ public class SimCaller {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private String pendingShopId;
+    private String pendingOverlayShopId; // waiting for "Display over other apps"
+    private String shopName = "";
+    private String shopMasked = "";
+    private long dialElapsed;
+    private boolean appVisible = true;
+    private CallCover cover;
     private String number;
     private long dialId;
     private long callStartedAt;
@@ -85,6 +97,14 @@ public class SimCaller {
 
     // ---------------------------------------------------------------- called from the web page
 
+    /** Same as call(), plus the name and masked number for the cover screen. */
+    @JavascriptInterface
+    public void callShop(String shopId, String name, String masked) {
+        shopName = name == null ? "" : name;
+        shopMasked = masked == null ? "" : masked;
+        call(shopId);
+    }
+
     @JavascriptInterface
     public void call(String shopId) {
         ui.post(() -> {
@@ -94,6 +114,7 @@ public class SimCaller {
                 activity.requestPermissions(PERMISSIONS, PERMISSION_REQUEST);
                 return;
             }
+            if (!askOverlayIfNeeded(shopId)) return;
             fetchAndDial(shopId);
         });
     }
@@ -138,10 +159,48 @@ public class SimCaller {
         String shopId = pendingShopId;
         pendingShopId = null;
         if (has(Manifest.permission.CALL_PHONE) && has(Manifest.permission.READ_PHONE_STATE)) {
-            fetchAndDial(shopId);
+            if (askOverlayIfNeeded(shopId)) fetchAndDial(shopId);
         } else {
             notifyPage("error", "Allow the Phone permission to make calls (Settings > Apps > Shop Caller > Permissions).");
         }
+    }
+
+    /**
+     * Android 10+ stops an app from coming back to the front while the phone's own call screen is showing,
+     * so that screen (with the real number) would stay on top. "Display over other apps" lifts that block.
+     * Returns true when it is already allowed; otherwise explains, opens the setting, and returns false.
+     */
+    private boolean askOverlayIfNeeded(String shopId) {
+        if (Settings.canDrawOverlays(activity)) return true;
+        pendingOverlayShopId = shopId;
+        new AlertDialog.Builder(activity)
+            .setTitle("One more permission")
+            .setMessage("To keep the shop's number hidden during calls, allow \"Display over other apps\" "
+                + "for Shop Caller on the next screen, then come back.")
+            .setPositiveButton("Open setting", (d, w) -> {
+                try {
+                    activity.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + activity.getPackageName())));
+                } catch (Exception e) {
+                    activity.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+                }
+            })
+            .setNegativeButton("Cancel", (d, w) -> {
+                pendingOverlayShopId = null;
+                notifyPage("error", "Calls need \"Display over other apps\" so the number stays hidden.");
+            })
+            .setCancelable(false)
+            .show();
+        return false;
+    }
+
+    /** Back from the settings screen: if the permission is now on, place the call that was waiting. */
+    void onResume() {
+        if (pendingOverlayShopId == null) return;
+        String shopId = pendingOverlayShopId;
+        pendingOverlayShopId = null;
+        if (Settings.canDrawOverlays(activity)) fetchAndDial(shopId);
+        else notifyPage("error", "Calls need \"Display over other apps\" so the number stays hidden.");
     }
 
     // ---------------------------------------------------------------- the call
@@ -155,7 +214,7 @@ public class SimCaller {
                 long id = res.getLong("dial_id");
                 ui.post(() -> dial(num, id));
             } catch (Exception e) {
-                ui.post(() -> notifyPage("error", e.getMessage()));
+                ui.post(() -> notifyPage("error", friendly(e)));
             }
         });
     }
@@ -176,12 +235,33 @@ public class SimCaller {
             notifyPage("error", "This phone could not start the call");
             return;
         }
+        dialElapsed = SystemClock.elapsedRealtime();
         notifyPage("dialing", null);
-        // Android shows its own call screen first: bring ours back on top of it.
-        ui.postDelayed(this::bringAppToFront, 1200);
-        ui.postDelayed(this::bringAppToFront, 2800);
+        // Second layer: if the phone keeps its own call page on top, cover it with ours.
+        for (long ms : new long[]{700, 1500, 3000, 6000}) ui.postDelayed(this::coverIfHidden, ms);
+        // Android shows its own call screen first: bring ours back on top of it, quickly and a few times
+        // (phones differ in how fast their call screen opens).
+        for (long ms : new long[]{250, 600, 1000, 1600, 2500, 4000}) ui.postDelayed(this::bringAppToFront, ms);
         // Never connected (no SIM, airplane mode, call blocked): give up after 25s.
         ui.postDelayed(() -> { if (inCall && !sawOffhook) callEnded(); }, 25000);
+    }
+
+    /** Called by MainActivity when the app comes on screen / leaves it. */
+    void setVisible(boolean visible) {
+        appVisible = visible;
+        if (visible && cover != null) cover.hide(); // our own call screen is showing again
+        if (!visible && inCall) ui.postDelayed(this::coverIfHidden, 700);
+    }
+
+    private void coverIfHidden() {
+        if (!inCall || appVisible || !Settings.canDrawOverlays(activity)) return;
+        if (cover == null) cover = new CallCover(activity);
+        if (cover.isShowing()) return;
+        cover.show(shopName, shopMasked, dialElapsed, new CallCover.Actions() {
+            @Override public void end() { endCall(); }
+            @Override public void speaker(boolean on) { setSpeaker(on); }
+            @Override public void openApp() { bringAppToFront(); }
+        });
     }
 
     private void bringAppToFront() {
@@ -232,12 +312,16 @@ public class SimCaller {
         if (!inCall) return;
         long seconds = sawOffhook ? Math.max(0, (System.currentTimeMillis() - offhookAt) / 1000) : 0;
         finishCall(true);
+        if (cover != null) cover.hide();
         setSpeaker(false);
         bringAppToFront();
         notifyPage("ended", String.valueOf(seconds));
         final long id = dialId;
         new Thread(() -> {
-            try { post("/api/staff/dials/" + id + "/end", "{\"duration\":" + seconds + "}"); } catch (Exception ignored) { }
+            for (int attempt = 0; attempt < 4; attempt++) { // weak signal: retry the talk-time report
+                try { post("/api/staff/dials/" + id + "/end", "{\"duration\":" + seconds + "}"); return; }
+                catch (Exception e) { try { Thread.sleep(2000L * (attempt + 1)); } catch (InterruptedException ie) { return; } }
+            }
         }, "dial-end").start();
         // The phone writes the call log a moment after the call ends: clean it a few times.
         ui.postDelayed(this::removeFromCallLog, 1500);
@@ -276,6 +360,15 @@ public class SimCaller {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    private static String friendly(Exception e) {
+        if (e instanceof ConnectException || e instanceof UnknownHostException)
+            return "Can't reach the server. Check your internet and try again.";
+        if (e instanceof SocketTimeoutException)
+            return "The server is taking too long. Try again in a moment.";
+        String m = e.getMessage();
+        return m == null || m.isEmpty() ? "Could not start the call" : m;
+    }
 
     private void notifyPage(String state, String info) {
         String js = "window.ShopCallerCall && window.ShopCallerCall.onState(" + JSONObject.quote(state) + ","

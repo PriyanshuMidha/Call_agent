@@ -12,6 +12,20 @@ const { OUTCOMES, STATUSES, statusFor } = require('./outcomes');
 const calling = require('./calling');
 
 const app = express();
+// Response time: every API reply carries Server-Timing (visible in the browser's Network tab);
+// anything slower than 50 ms is logged.
+app.use((req, res, next) => {
+  const t0 = process.hrtime.bigint();
+  const writeHead = res.writeHead;
+  res.writeHead = function (...args) {
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (!res.headersSent) res.setHeader('Server-Timing', `app;dur=${ms.toFixed(1)}`);
+    if (ms > 50 && req.path.startsWith('/api/')) console.log(`slow ${req.method} ${req.path} ${ms.toFixed(0)}ms`);
+    return writeHead.apply(this, args);
+  };
+  next();
+});
+app.use(require('compression')()); // gzip: the shop list shrinks ~8x
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: false, limit: '100kb' })); // calling-provider status callbacks
 // Session middleware is built at start-up (below), once storage is connected.
@@ -550,9 +564,17 @@ staff.post('/shops/:id/calls', (req, res) => {
   const status = statusFor(outcome);
   if (!status) return bad(res, 'Pick a call result');
   const remarks = String((req.body || {}).remarks || '').trim().slice(0, 1000);
+  // The phone sends one id per result form. If a weak connection makes it send the same result twice,
+  // the second copy is recognised and not saved again.
+  const clientId = String((req.body || {}).client_id || '').slice(0, 64) || null;
+  if (clientId) {
+    const dup = db.calls.find((c) => c.client_id === clientId && c.staff_id === req.user.id);
+    if (dup) return res.json({ shop: shopView(s), call: callView(dup), duplicate: true });
+  }
   const call = {
     id: db.nextId('calls'), shop_id: s.id, staff_id: req.user.id,
     status, outcome, remarks, created_at: new Date().toISOString(),
+    ...(clientId ? { client_id: clientId } : {}),
   };
   db.calls.push(call);
   // Once a shop has been picked, a later missed call shouldn't turn it back to yellow.
@@ -612,8 +634,8 @@ const PORT = process.env.PORT || 3000;
   };
   // With MongoDB, logins are stored there too, so a server restart doesn't log everyone out.
   if (db.mongoClient) {
-    const MongoStore = require('connect-mongo');
-    opts.store = MongoStore.create({ client: db.mongoClient, dbName: process.env.MONGODB_DB || 'shopcaller', ttl: 12 * 60 * 60 });
+    const { CachedMongoStore } = require('./session-store');
+    opts.store = new CachedMongoStore({ client: db.mongoClient, dbName: process.env.MONGODB_DB || 'shopcaller', ttlSeconds: 12 * 60 * 60 });
   }
   sessionMw = session(opts);
 

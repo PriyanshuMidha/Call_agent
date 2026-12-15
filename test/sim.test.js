@@ -71,4 +71,14 @@ test('SIM mode: number only for the app, logged, rate-limited, own shops only', 
   assert.equal((await emp('POST', `/api/staff/dials/${r.data.dial_id}/end`, { duration: 42 })).status, 200);
   const priya = await client('priya', 'emp123');
   assert.equal((await priya('POST', `/api/staff/dials/${r.data.dial_id}/end`, { duration: 1 })).status, 404);
+
+  // Weak signal: the same result sent twice is saved once.
+  const body = { outcome: 'Picked', remarks: 'retry test', client_id: 'form-abc-123' };
+  const a = await emp('POST', `/api/staff/shops/${shops[0].id}/calls`, body);
+  const b = await emp('POST', `/api/staff/shops/${shops[0].id}/calls`, body);
+  assert.equal(a.status, 200);
+  assert.equal(b.data.duplicate, true);
+  assert.equal(b.data.call.id, a.data.call.id);
+  const hist = (await emp('GET', `/api/staff/shops/${shops[0].id}`)).data.calls.filter((c) => c.remarks === 'retry test');
+  assert.equal(hist.length, 1, 'saved once');
 });

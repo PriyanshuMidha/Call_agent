@@ -128,7 +128,8 @@ function simCall(s) {
   }
   activeCall = { shop: s, started: null, timer: null, speaker: false };
   showCallScreen('Calling…');
-  window.ShopCallerNative.call(String(s.id));
+  if (window.ShopCallerNative.callShop) window.ShopCallerNative.callShop(String(s.id), s.name, s.phone_masked);
+  else window.ShopCallerNative.call(String(s.id)); // older app versions
 }
 
 function showCallScreen(state) {
@@ -245,6 +246,7 @@ async function openResult(id, fromCall) {
 
   const modal = document.getElementById('modal');
   let outcome = '';
+  const clientId = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`).slice(0, 64);
   modal.querySelectorAll('.result-btn').forEach((b) => b.addEventListener('click', () => {
     modal.querySelectorAll('.result-btn').forEach((x) => x.classList.toggle('sel', x === b));
     outcome = b.dataset.o;
@@ -256,14 +258,29 @@ async function openResult(id, fromCall) {
   modal.querySelector('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const err = modal.querySelector('.error');
-    try {
-      $('save').disabled = true;
-      await api(`/api/staff/shops/${id}/calls`, { method: 'POST', body: { outcome, remarks: e.target.remarks.value } });
-      closeModal();
-      toast(`Saved: ${outcome}`);
-      load();
-    } catch (ex) {
-      err.textContent = ex.message; err.classList.remove('hidden'); $('save').disabled = false;
+    err.classList.add('hidden');
+    $('save').disabled = true;
+    const body = { outcome, remarks: e.target.remarks.value, client_id: clientId };
+    // Weak signal: try up to 4 times. The server ignores repeats of the same client_id, so no duplicates.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        $('save').textContent = attempt === 1 ? 'Saving…' : `Retrying (${attempt}/4)…`;
+        await api(`/api/staff/shops/${id}/calls`, { method: 'POST', body });
+        closeModal();
+        toast(`Saved: ${outcome}`);
+        load().catch(() => {});
+        return;
+      } catch (ex) {
+        const network = ex instanceof TypeError; // fetch() failed: no connection / server unreachable
+        if (network && attempt < 4) { await new Promise((r) => setTimeout(r, 1500 * attempt)); continue; }
+        err.textContent = network
+          ? 'No connection to the server. Check your internet and tap Save again (it will not be saved twice).'
+          : ex.message;
+        err.classList.remove('hidden');
+        $('save').disabled = false;
+        $('save').textContent = 'Save result';
+        return;
+      }
     }
   });
 }
