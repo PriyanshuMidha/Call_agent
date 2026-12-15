@@ -12,6 +12,8 @@ let status = '';
   await load();
 })();
 
+window.refreshPage = () => load(); // refresh button / pull-down
+
 async function load() {
   const [all, stats] = await Promise.all([api('/api/staff/shops'), api('/api/staff/stats')]);
 

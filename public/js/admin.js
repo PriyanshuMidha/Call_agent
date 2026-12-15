@@ -35,6 +35,8 @@ function go(hash) {
   if (location.hash === `#${hash}`) route(); else location.hash = hash;
 }
 
+window.refreshPage = () => route(); // refresh button / pull-down: reload the open view
+
 function route() {
   const [name, arg] = location.hash.slice(1).split('/');
   const view = ['dashboard', 'shops', 'employees', 'employee'].includes(name) ? name : 'dashboard';

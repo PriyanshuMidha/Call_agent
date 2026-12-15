@@ -114,3 +114,56 @@ function today(offsetDays = 0) {
 
 // Installable on phones ("Add to Home screen").
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+// ---- Refresh: top-bar button + pull down from the top of the page -------------------------
+(function setupRefresh() {
+  let busy = false;
+  async function refresh() {
+    if (busy || typeof window.refreshPage !== 'function') return;
+    busy = true;
+    const btn = document.getElementById('refresh-btn');
+    if (btn) btn.classList.add('spinning');
+    try { await window.refreshPage(); toast('Updated'); }
+    catch (e) { toast(e instanceof TypeError ? 'No connection. Try again.' : (e.message || 'Could not refresh')); }
+    finally { busy = false; if (btn) btn.classList.remove('spinning'); }
+  }
+  window.doRefresh = refresh;
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const btn = document.getElementById('refresh-btn');
+    if (btn) btn.addEventListener('click', refresh);
+
+    // Pull to refresh (phones): drag down at the very top, release past the line.
+    const ind = document.createElement('div');
+    ind.id = 'ptr';
+    ind.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+    document.body.appendChild(ind);
+    const LIMIT = 70;
+    let startY = null, dist = 0;
+    const blocked = () => document.getElementById('modal') || document.getElementById('callscreen');
+    document.addEventListener('touchstart', (e) => {
+      startY = (window.scrollY <= 0 && e.touches.length === 1 && !blocked()) ? e.touches[0].clientY : null;
+      dist = 0;
+    }, { passive: true });
+    document.addEventListener('touchmove', (e) => {
+      if (startY === null) return;
+      dist = Math.max(0, e.touches[0].clientY - startY);
+      if (window.scrollY > 0) { startY = null; dist = 0; }
+      const d = Math.min(dist * 0.5, LIMIT + 20);
+      ind.style.transform = `translate(-50%, ${d - 44}px) rotate(${d * 4}deg)`;
+      ind.style.opacity = Math.min(1, d / LIMIT);
+      ind.classList.toggle('ready', d >= LIMIT);
+    }, { passive: true });
+    document.addEventListener('touchend', async () => {
+      if (startY === null) return;
+      const go = dist * 0.5 >= LIMIT;
+      startY = null; dist = 0;
+      if (!go) { ind.style.transform = ''; ind.style.opacity = 0; ind.classList.remove('ready'); return; }
+      ind.classList.add('spinning');
+      ind.style.transform = `translate(-50%, ${LIMIT - 44}px)`;
+      await refresh();
+      ind.classList.remove('spinning', 'ready');
+      ind.style.transform = ''; ind.style.opacity = 0;
+    });
+  });
+})();
