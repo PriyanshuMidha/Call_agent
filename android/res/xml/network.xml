@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain http is allowed only so the app can be tested against a computer on the same Wi-Fi.
+     Once the site is online with https, build with an https APP_URL. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

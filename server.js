@@ -1,0 +1,596 @@
+// Settings (calling keys etc.) come from .env next to this file, if it exists. See .env.example.
+const ENV_FILE = require('path').join(__dirname, '.env');
+if (!process.env.SKIP_ENV_FILE && require('fs').existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
+
+const express = require('express');
+const session = require('express-session');
+const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const path = require('path');
+const db = require('./db');
+const { OUTCOMES, STATUSES, statusFor } = require('./outcomes');
+const calling = require('./calling');
+
+const app = express();
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: false, limit: '100kb' })); // calling-provider status callbacks
+// Session middleware is built at start-up (below), once storage is connected.
+let sessionMw = (req, res, next) => next();
+app.use((req, res, next) => sessionMw(req, res, next));
+
+// ---------- helpers ----------
+const COLOR = { not_called: 'red', not_picked: 'yellow', picked: 'green' };
+
+function localDate(iso) {
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function inRange(iso, from, to) {
+  const d = localDate(iso);
+  return (!from || d >= from) && (!to || d <= to);
+}
+
+function publicUser(u) {
+  return { id: u.id, name: u.name, username: u.username, role: u.role, active: u.active, phone: u.phone || '' };
+}
+
+function userName(id) {
+  const u = db.users.find((x) => x.id === id);
+  return u ? u.name : null;
+}
+
+// Real calls only. Admin color changes are stored in the history too (kind: 'admin') but are not calls.
+const realCalls = () => db.calls.filter((c) => c.kind !== 'admin');
+
+// One pass over the history instead of one per shop, so 1000s of shops stay fast.
+function callIndex() {
+  const idx = new Map();
+  for (const c of db.calls) {
+    const e = idx.get(c.shop_id) || { count: 0, last: null };
+    if (c.kind !== 'admin') { e.count++; e.last = c; }
+    idx.set(c.shop_id, e);
+  }
+  return idx;
+}
+
+function shopView(s, idx = callIndex()) {
+  const e = idx.get(s.id) || { count: 0, last: null };
+  return {
+    ...s,
+    color: COLOR[s.status],
+    staff_name: userName(s.staff_id),
+    call_count: e.count,
+    last_outcome: e.last ? e.last.outcome : null,
+    last_remarks: e.last ? e.last.remarks : null,
+  };
+}
+
+function shopViews(list) {
+  const idx = callIndex();
+  return list.map((s) => shopView(s, idx));
+}
+
+function callView(c) {
+  return { ...c, staff_name: userName(c.staff_id), color: COLOR[c.status] };
+}
+
+function filterShops(list, q) {
+  const text = (q.q || '').toLowerCase().trim();
+  return list.filter((s) =>
+    (!q.city || s.city === q.city) &&
+    (!q.status || s.status === q.status) &&
+    (!q.staff_id || (q.staff_id === 'none' ? !s.staff_id : s.staff_id === Number(q.staff_id))) &&
+    (!text || [s.name, s.details, s.city, s.phone].join(' ').toLowerCase().includes(text)));
+}
+
+function requireLogin(req, res, next) {
+  const u = req.session.userId && db.users.find((x) => x.id === req.session.userId);
+  if (!u || !u.active) return res.status(401).json({ error: 'Not logged in' });
+  // Password change or deactivation bumps the version, which logs out every open session of that user.
+  if ((u.session_version || 0) !== (req.session.ver || 0)) {
+    return res.status(401).json({ error: 'Session expired. Log in again.' });
+  }
+  req.user = u;
+  next();
+}
+
+function requireRole(role) {
+  return (req, res, next) => requireLogin(req, res, () => {
+    if (req.user.role !== role) return res.status(403).json({ error: 'Forbidden' });
+    next();
+  });
+}
+
+function validPhone(p) {
+  return /^[+0-9][0-9\s-]{6,15}$/.test(String(p || '').trim());
+}
+
+function bad(res, msg) {
+  return res.status(400).json({ error: msg });
+}
+
+// ---------- auth ----------
+app.post('/api/login', (req, res) => {
+  const { username, password } = req.body || {};
+  const u = db.users.find((x) => x.username.toLowerCase() === String(username || '').toLowerCase().trim());
+  if (!u || !bcrypt.compareSync(String(password || ''), u.password_hash)) {
+    return res.status(401).json({ error: 'Wrong username or password' });
+  }
+  if (!u.active) return res.status(403).json({ error: 'Account is deactivated. Contact admin.' });
+  req.session.regenerate(() => {
+    req.session.userId = u.id;
+    req.session.ver = u.session_version || 0;
+    res.json(publicUser(u));
+  });
+});
+
+app.post('/api/logout', (req, res) => req.session.destroy(() => res.json({ ok: true })));
+
+app.get('/api/me', requireLogin, (req, res) => res.json(publicUser(req.user)));
+
+app.get('/api/meta', requireLogin, (req, res) => {
+  const cities = [...new Set(db.shops.map((s) => s.city))].sort();
+  res.json({ outcomes: OUTCOMES, cities });
+});
+
+// ---------- admin: staff ----------
+const admin = express.Router();
+admin.use(requireRole('admin'));
+
+admin.get('/staff', (req, res) => {
+  const staff = db.users.filter((u) => u.role === 'staff').map((u) => {
+    const shops = db.shops.filter((s) => s.staff_id === u.id);
+    return {
+      ...publicUser(u),
+      shop_count: shops.length,
+      call_count: realCalls().filter((c) => c.staff_id === u.id).length,
+    };
+  });
+  res.json(staff);
+});
+
+// One employee: profile, numbers, every assigned shop, and their latest calls.
+admin.get('/staff/:id', (req, res) => {
+  const u = db.users.find((x) => x.id === Number(req.params.id) && x.role === 'staff');
+  if (!u) return res.status(404).json({ error: 'Employee not found' });
+  const shops = db.shops.filter((s) => s.staff_id === u.id);
+  const calls = realCalls().filter((c) => c.staff_id === u.id);
+  const today = localDate(new Date().toISOString());
+  const picked = calls.filter((c) => c.status === 'picked').length;
+  const shopName = new Map(db.shops.map((s) => [s.id, s.name]));
+  res.json({
+    employee: publicUser(u),
+    stats: {
+      shops: shops.length,
+      green: shops.filter((s) => s.status === 'picked').length,
+      yellow: shops.filter((s) => s.status === 'not_picked').length,
+      red: shops.filter((s) => s.status === 'not_called').length,
+      calls: calls.length,
+      calls_today: calls.filter((c) => localDate(c.created_at) === today).length,
+      pick_rate: calls.length ? Math.round((picked / calls.length) * 100) : 0,
+      last_call_at: calls.length ? calls[calls.length - 1].created_at : null,
+    },
+    shops: shopViews(shops),
+    calls: calls.slice(-50).reverse().map((c) => ({ ...callView(c), shop_name: shopName.get(c.shop_id) || '(deleted shop)' })),
+  });
+});
+
+admin.post('/staff', (req, res) => {
+  const { name, username, password, phone } = req.body || {};
+  if (!name || !username || !password) return bad(res, 'Name, username and password are required');
+  if (String(password).length < 4) return bad(res, 'Password must be at least 4 characters');
+  const uname = String(username).trim().toLowerCase();
+  if (!/^[a-z0-9._-]{3,30}$/.test(uname)) return bad(res, 'Username: 3-30 chars, letters/numbers/._- only');
+  if (db.users.some((u) => u.username === uname)) return bad(res, 'Username already taken');
+  const u = {
+    id: db.nextId('users'), name: String(name).trim(), username: uname, phone: String(phone || '').trim(),
+    password_hash: bcrypt.hashSync(String(password), 10), role: 'staff', active: true,
+    created_at: new Date().toISOString(),
+  };
+  db.users.push(u);
+  db.save();
+  res.json(publicUser(u));
+});
+
+admin.put('/staff/:id', (req, res) => {
+  const u = db.users.find((x) => x.id === Number(req.params.id) && x.role === 'staff');
+  if (!u) return res.status(404).json({ error: 'Employee not found' });
+  const { name, username, password, phone, active } = req.body || {};
+  // Check everything first, so a bad field never leaves a half-saved change.
+  const uname = username !== undefined ? String(username).trim().toLowerCase() : undefined;
+  if (uname !== undefined) {
+    if (!/^[a-z0-9._-]{3,30}$/.test(uname)) return bad(res, 'Username: 3-30 chars, letters/numbers/._- only');
+    if (db.users.some((x) => x.username === uname && x.id !== u.id)) return bad(res, 'Username already taken');
+  }
+  if (password && String(password).length < 4) return bad(res, 'Password must be at least 4 characters');
+  if (name !== undefined && !String(name).trim()) return bad(res, 'Name cannot be empty');
+
+  if (uname !== undefined) u.username = uname;
+  if (password) {
+    u.password_hash = bcrypt.hashSync(String(password), 10);
+    u.session_version = (u.session_version || 0) + 1;
+  }
+  if (name !== undefined) u.name = String(name).trim();
+  if (phone !== undefined) u.phone = String(phone).trim();
+  if (active !== undefined) {
+    if (u.active && !active) u.session_version = (u.session_version || 0) + 1;
+    u.active = Boolean(active);
+  }
+  db.save();
+  res.json(publicUser(u));
+});
+
+// Delete an employee. Their shops become unassigned; past calls stay in the history.
+admin.delete('/staff/:id', (req, res) => {
+  const idx = db.users.findIndex((x) => x.id === Number(req.params.id) && x.role === 'staff');
+  if (idx < 0) return res.status(404).json({ error: 'Employee not found' });
+  const u = db.users[idx];
+  let unassigned = 0;
+  for (const s of db.shops) if (s.staff_id === u.id) { s.staff_id = null; unassigned++; }
+  db.users.splice(idx, 1);
+  db.save();
+  res.json({ ok: true, unassigned });
+});
+
+// ---------- admin: shops ----------
+admin.get('/shops', (req, res) => res.json(shopViews(filterShops(db.shops, req.query))));
+
+admin.get('/shops/:id', (req, res) => {
+  const s = db.shops.find((x) => x.id === Number(req.params.id));
+  if (!s) return res.status(404).json({ error: 'Shop not found' });
+  const calls = db.calls.filter((c) => c.shop_id === s.id).map(callView).reverse();
+  res.json({ shop: shopView(s), calls });
+});
+
+function shopFromBody(body, existing = {}) {
+  const s = { ...existing };
+  for (const k of ['name', 'details', 'city', 'phone']) {
+    if (body[k] !== undefined) s[k] = String(body[k]).trim();
+  }
+  if (body.staff_id !== undefined) s.staff_id = body.staff_id ? Number(body.staff_id) : null;
+  if (!s.name || !s.city || !s.phone) return { error: 'Name, city and phone are required' };
+  if (!validPhone(s.phone)) return { error: 'Phone number looks invalid' };
+  if (s.staff_id && !db.users.some((u) => u.id === s.staff_id && u.role === 'staff')) {
+    return { error: 'Selected employee does not exist' };
+  }
+  return { shop: s };
+}
+
+admin.post('/shops', (req, res) => {
+  const { shop, error } = shopFromBody(req.body || {}, { details: '', staff_id: null });
+  if (error) return bad(res, error);
+  Object.assign(shop, {
+    id: db.nextId('shops'), status: 'not_called', last_called_at: null, created_at: new Date().toISOString(),
+  });
+  db.shops.push(shop);
+  db.save();
+  res.json(shopView(shop));
+});
+
+admin.put('/shops/:id', (req, res) => {
+  const idx = db.shops.findIndex((x) => x.id === Number(req.params.id));
+  if (idx < 0) return res.status(404).json({ error: 'Shop not found' });
+  const { shop, error } = shopFromBody(req.body || {}, db.shops[idx]);
+  if (error) return bad(res, error);
+  db.shops[idx] = shop;
+  db.save();
+  res.json(shopView(shop));
+});
+
+admin.delete('/shops/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const idx = db.shops.findIndex((x) => x.id === id);
+  if (idx < 0) return res.status(404).json({ error: 'Shop not found' });
+  db.shops.splice(idx, 1);
+  for (let i = db.calls.length - 1; i >= 0; i--) if (db.calls[i].shop_id === id) db.calls.splice(i, 1);
+  db.save();
+  res.json({ ok: true });
+});
+
+admin.post('/shops/assign', (req, res) => {
+  const { shop_ids, staff_id } = req.body || {};
+  if (!Array.isArray(shop_ids) || shop_ids.length === 0) return bad(res, 'Select at least one shop');
+  const sid = staff_id ? Number(staff_id) : null;
+  if (sid && !db.users.some((u) => u.id === sid && u.role === 'staff')) return bad(res, 'Employee not found');
+  let n = 0;
+  for (const s of db.shops) if (shop_ids.includes(s.id)) { s.staff_id = sid; n++; }
+  db.save();
+  res.json({ updated: n });
+});
+
+// Admin sets the color by hand (one shop or many). Logged in history, not counted as a call.
+admin.post('/shops/status', (req, res) => {
+  const { shop_ids, status } = req.body || {};
+  if (!Array.isArray(shop_ids) || shop_ids.length === 0) return bad(res, 'Select at least one shop');
+  if (!STATUSES.includes(status)) return bad(res, 'Unknown status');
+  const remarks = String((req.body || {}).remarks || '').trim().slice(0, 1000);
+  const label = { not_called: 'Not called (red)', not_picked: 'Not picked (yellow)', picked: 'Picked (green)' }[status];
+  const now = new Date().toISOString();
+  let n = 0;
+  for (const s of db.shops) {
+    if (!shop_ids.includes(s.id) || s.status === status) continue;
+    s.status = status;
+    db.calls.push({
+      id: db.nextId('calls'), shop_id: s.id, staff_id: req.user.id, kind: 'admin',
+      status, outcome: `Admin set color: ${label}`, remarks, created_at: now,
+    });
+    n++;
+  }
+  db.save();
+  res.json({ updated: n });
+});
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [], field = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
+      else if (ch === '"') q = false;
+      else field += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); rows.push(row); row = []; field = '';
+    } else field += ch;
+  }
+  if (field || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim()));
+}
+
+admin.post('/shops/import', (req, res) => {
+  const rows = parseCsv(String((req.body || {}).csv || ''));
+  if (rows.length < 2) return bad(res, 'CSV needs a header row and at least one shop');
+  const head = rows[0].map((h) => h.trim().toLowerCase());
+  const col = (n) => head.indexOf(n);
+  if (col('name') < 0 || col('city') < 0 || col('phone') < 0) {
+    return bad(res, 'CSV header must include: name, city, phone (optional: details, employee_username)');
+  }
+  const added = [], errors = [];
+  rows.slice(1).forEach((r, i) => {
+    const get = (n) => (col(n) >= 0 ? (r[col(n)] || '').trim() : '');
+    let staff_id = null;
+    const su = (get('employee_username') || get('staff_username')).toLowerCase();
+    if (su) {
+      const u = db.users.find((x) => x.username === su && x.role === 'staff');
+      if (!u) { errors.push(`Row ${i + 2}: employee "${su}" not found`); return; }
+      staff_id = u.id;
+    }
+    const { shop, error } = shopFromBody(
+      { name: get('name'), details: get('details'), city: get('city'), phone: get('phone'), staff_id },
+      { details: '', staff_id: null });
+    if (error) { errors.push(`Row ${i + 2}: ${error}`); return; }
+    Object.assign(shop, { id: db.nextId('shops'), status: 'not_called', last_called_at: null, created_at: new Date().toISOString() });
+    db.shops.push(shop);
+    added.push(shop.id);
+  });
+  db.save();
+  res.json({ added: added.length, errors });
+});
+
+// ---------- admin: dashboard ----------
+admin.get('/stats', (req, res) => {
+  const { from, to, city } = req.query;
+  const shops = db.shops.filter((s) => !city || s.city === city);
+  const shopIds = new Set(shops.map((s) => s.id));
+  const calls = realCalls().filter((c) => shopIds.has(c.shop_id) && inRange(c.created_at, from, to));
+  const today = localDate(new Date().toISOString());
+
+  const count = (st) => shops.filter((s) => s.status === st).length;
+  const staff = db.users.filter((u) => u.role === 'staff').map((u) => {
+    const my = shops.filter((s) => s.staff_id === u.id);
+    const myCalls = calls.filter((c) => c.staff_id === u.id);
+    const picked = myCalls.filter((c) => c.status === 'picked').length;
+    return {
+      id: u.id, name: u.name, active: u.active,
+      shops: my.length,
+      green: my.filter((s) => s.status === 'picked').length,
+      yellow: my.filter((s) => s.status === 'not_picked').length,
+      red: my.filter((s) => s.status === 'not_called').length,
+      calls: myCalls.length,
+      picked_calls: picked,
+      pick_rate: myCalls.length ? Math.round((picked / myCalls.length) * 100) : 0,
+    };
+  });
+
+  const byOutcome = {};
+  for (const c of calls) byOutcome[c.outcome] = (byOutcome[c.outcome] || 0) + 1;
+
+  const byCity = {};
+  for (const s of shops) {
+    byCity[s.city] = byCity[s.city] || { city: s.city, green: 0, yellow: 0, red: 0 };
+    byCity[s.city][COLOR[s.status]]++;
+  }
+
+  res.json({
+    total_shops: shops.length,
+    green: count('picked'),
+    yellow: count('not_picked'),
+    red: count('not_called'),
+    unassigned: shops.filter((s) => !s.staff_id).length,
+    total_calls: calls.length,
+    picked_calls: calls.filter((c) => c.status === 'picked').length,
+    calls_today: realCalls().filter((c) => shopIds.has(c.shop_id) && localDate(c.created_at) === today).length,
+    staff,
+    by_outcome: Object.entries(byOutcome).map(([outcome, n]) => ({ outcome, n })).sort((a, b) => b.n - a.n),
+    by_city: Object.values(byCity).sort((a, b) => a.city.localeCompare(b.city)),
+  });
+});
+
+function csvCell(v) {
+  const s = v == null ? '' : String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+admin.get('/export/shops.csv', (req, res) => {
+  const head = ['id', 'name', 'details', 'city', 'phone', 'employee', 'status', 'color', 'calls', 'last_outcome', 'last_remarks', 'last_called_at'];
+  const lines = [head.join(',')];
+  for (const s of shopViews(filterShops(db.shops, req.query))) {
+    lines.push([s.id, s.name, s.details, s.city, s.phone, s.staff_name, s.status, s.color, s.call_count,
+      s.last_outcome, s.last_remarks, s.last_called_at].map(csvCell).join(','));
+  }
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', 'attachment; filename="shops.csv"');
+  res.send(lines.join('\n'));
+});
+
+admin.get('/export/calls.csv', (req, res) => {
+  const { from, to } = req.query;
+  const head = ['id', 'date_time', 'shop', 'city', 'phone', 'employee', 'status', 'outcome', 'remarks'];
+  const lines = [head.join(',')];
+  for (const c of realCalls().filter((x) => inRange(x.created_at, from, to))) {
+    const s = db.shops.find((x) => x.id === c.shop_id) || {};
+    lines.push([c.id, c.created_at, s.name, s.city, s.phone, userName(c.staff_id), c.status, c.outcome, c.remarks]
+      .map(csvCell).join(','));
+  }
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', 'attachment; filename="calls.csv"');
+  res.send(lines.join('\n'));
+});
+
+app.use('/api/admin', admin);
+
+// ---------- staff ----------
+const staff = express.Router();
+staff.use(requireRole('staff'));
+
+function myShop(req, res) {
+  const s = db.shops.find((x) => x.id === Number(req.params.id) && x.staff_id === req.user.id);
+  if (!s) { res.status(404).json({ error: 'Shop not found' }); return null; }
+  return s;
+}
+
+// Employees never receive a shop's real number: only the masked form. Calls go through /dial.
+function staffView(v) {
+  const { phone, ...rest } = v;
+  return { ...rest, phone_masked: calling.maskPhone(phone) };
+}
+
+staff.get('/shops', (req, res) => {
+  const mine = db.shops.filter((s) => s.staff_id === req.user.id);
+  res.json(shopViews(filterShops(mine, { ...req.query, q: undefined, staff_id: undefined })).map(staffView));
+});
+
+staff.get('/shops/:id', (req, res) => {
+  const s = myShop(req, res);
+  if (!s) return;
+  const calls = db.calls.filter((c) => c.shop_id === s.id).map(callView).reverse();
+  res.json({ shop: staffView(shopView(s)), calls });
+});
+
+// Masked call: the provider rings the employee from the company number, then joins the shop.
+const lastDial = new Map(); // employee id -> time, to stop accidental double taps / abuse
+staff.post('/shops/:id/dial', async (req, res) => {
+  const s = myShop(req, res);
+  if (!s) return;
+  if (!validPhone(req.user.phone)) return bad(res, 'Your phone number is missing. Ask your admin to add it.');
+  const wait = 10000 - (Date.now() - (lastDial.get(req.user.id) || 0));
+  if (wait > 0) return res.status(429).json({ error: `Wait ${Math.ceil(wait / 1000)}s before the next call` });
+  lastDial.set(req.user.id, Date.now());
+
+  const base = process.env.PUBLIC_URL;
+  const statusUrl = base ? `${base.replace(/\/$/, '')}/api/calling/status?token=${CALLBACK_TOKEN}` : null;
+  try {
+    const r = await calling.placeCall({ agentPhone: req.user.phone, shopPhone: s.phone, statusUrl });
+    const dial = {
+      id: db.nextId('dials'), shop_id: s.id, staff_id: req.user.id, provider: r.provider,
+      sid: r.sid, status: r.status, duration: null, created_at: new Date().toISOString(),
+    };
+    db.dials.push(dial);
+    db.save();
+    res.json({ ok: true, demo: r.provider === 'demo', dial_id: dial.id });
+  } catch (e) {
+    lastDial.delete(req.user.id);
+    res.status(502).json({ error: e.message });
+  }
+});
+
+staff.post('/shops/:id/calls', (req, res) => {
+  const s = myShop(req, res);
+  if (!s) return;
+  const outcome = String((req.body || {}).outcome || '');
+  const status = statusFor(outcome);
+  if (!status) return bad(res, 'Pick a call result');
+  const remarks = String((req.body || {}).remarks || '').trim().slice(0, 1000);
+  const call = {
+    id: db.nextId('calls'), shop_id: s.id, staff_id: req.user.id,
+    status, outcome, remarks, created_at: new Date().toISOString(),
+  };
+  db.calls.push(call);
+  // Once a shop has been picked, a later missed call shouldn't turn it back to yellow.
+  if (!(s.status === 'picked' && status === 'not_picked')) s.status = status;
+  s.last_called_at = call.created_at;
+  db.save();
+  res.json({ shop: shopView(s), call: callView(call) });
+});
+
+staff.get('/stats', (req, res) => {
+  const mine = db.shops.filter((s) => s.staff_id === req.user.id);
+  const today = localDate(new Date().toISOString());
+  const calls = realCalls().filter((c) => c.staff_id === req.user.id);
+  res.json({
+    shops: mine.length,
+    green: mine.filter((s) => s.status === 'picked').length,
+    yellow: mine.filter((s) => s.status === 'not_picked').length,
+    red: mine.filter((s) => s.status === 'not_called').length,
+    calls: calls.length,
+    calls_today: calls.filter((c) => localDate(c.created_at) === today).length,
+  });
+});
+
+app.use('/api/staff', staff);
+
+// ---------- calling provider status callback ----------
+// The provider posts here when a masked call ends (needs PUBLIC_URL so it can reach this server).
+const CALLBACK_TOKEN = process.env.CALLBACK_TOKEN || crypto.randomBytes(16).toString('hex');
+app.post('/api/calling/status', (req, res) => {
+  if (req.query.token !== CALLBACK_TOKEN) return res.status(403).end();
+  const b = req.body || {};
+  const d = db.dials.find((x) => x.sid && x.sid === b.CallSid);
+  if (d) {
+    d.status = String(b.Status || d.status).slice(0, 40);
+    const dur = Number(b.ConversationDuration || b.DialCallDuration || b.Duration);
+    if (Number.isFinite(dur)) d.duration = dur;
+    db.save();
+  }
+  res.status(200).end();
+});
+
+// ---------- pages ----------
+app.use(express.static(path.join(__dirname, 'public')));
+app.get('/', (req, res) => res.redirect('/login.html'));
+
+const PORT = process.env.PORT || 3000;
+
+(async function start() {
+  const mode = await db.init();
+  if (db.users.length === 0) require('./seed').seed({ demo: process.env.SEED_DEMO === '1' });
+
+  const opts = {
+    secret: await db.sessionSecret(),
+    resave: false,
+    saveUninitialized: false,
+    cookie: { httpOnly: true, sameSite: 'lax', maxAge: 1000 * 60 * 60 * 12 },
+  };
+  // With MongoDB, logins are stored there too, so a server restart doesn't log everyone out.
+  if (db.mongoClient) {
+    const MongoStore = require('connect-mongo');
+    opts.store = MongoStore.create({ client: db.mongoClient, dbName: process.env.MONGODB_DB || 'shopcaller', ttl: 12 * 60 * 60 });
+  }
+  sessionMw = session(opts);
+
+  const server = app.listen(PORT, () =>
+    console.log(`Shop Caller running at http://localhost:${PORT} (storage: ${mode}, calls: ${calling.PROVIDER})`));
+
+  // Finish pending database writes before exiting.
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => { server.close(); db.close().finally(() => process.exit(0)); });
+  }
+}()).catch((e) => {
+  console.error('Could not start:', e.message);
+  process.exit(1);
+});

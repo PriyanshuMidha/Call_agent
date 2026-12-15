@@ -1,0 +1,21 @@
+# dependencies
+node_modules/
+
+# local data and backups (contain user records and password hashes)
+data.json
+data.json.tmp
+backups/
+
+# secrets: database link, admin password, calling keys
+.env
+.env.*
+!.env.example
+
+# Android build output and signing key (never publish the key)
+android/build/
+android/release.keystore
+android/release.keystore.pass
+
+# OS / editor
+.DS_Store
+*.log

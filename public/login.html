@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shop Caller · Login</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+</head>
+<body>
+  <div class="login-wrap">
+    <div class="card login">
+      <div class="brand"><span class="logo">☎</span> Shop Caller</div>
+      <h1>Sign in</h1>
+      <div class="muted">Admin and employees use the same login page.</div>
+      <form id="f">
+        <label class="field">Username
+          <input name="username" autocomplete="username" required autofocus>
+        </label>
+        <label class="field">Password
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button class="btn primary" type="submit">Sign in</button>
+        <div id="err" class="error hidden"></div>
+      </form>
+    </div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script>
+    const f = document.getElementById('f');
+    const err = document.getElementById('err');
+
+    function go(user) {
+      location.href = user.role === 'admin' ? '/admin.html' : '/employee.html';
+    }
+
+    // Already logged in? Skip the form.
+    fetch('/api/me').then((r) => (r.ok ? r.json() : null)).then((u) => u && go(u));
+
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.classList.add('hidden');
+      try {
+        go(await api('/api/login', { method: 'POST', body: formData(f) }));
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.classList.remove('hidden');
+      }
+    });
+
+  </script>
+</body>
+</html>

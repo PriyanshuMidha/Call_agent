@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3b4cca">
+  <title>Shop Caller · My shops</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">☎</span> My shops</div>
+    <div class="spacer"></div>
+    <span class="who" id="who"></span>
+    <button class="btn sm" onclick="logout()">Log out</button>
+  </header>
+
+  <main class="staff-page">
+    <div class="mini-stats" id="stats"></div>
+
+    <div class="chips" id="chips"></div>
+    <div class="filters" style="margin-top:10px">
+      <input type="search" id="q" placeholder="Search shop, phone, area…" style="flex:1">
+      <select id="city"><option value="">All cities</option></select>
+    </div>
+
+    <div class="shop-list" id="list"></div>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/shield.js"></script>
+  <script src="/js/employee.js"></script>
+</body>
+</html>

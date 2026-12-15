@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3b4cca">
+  <title>Shop Caller · Admin</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+</head>
+<body class="admin">
+  <header class="topbar">
+    <div class="brand"><span class="logo">☎</span> <span class="brand-text">Shop Caller</span></div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="dashboard"><span class="ti">📊</span> Dashboard</button>
+      <button class="tab" data-tab="shops"><span class="ti">🏪</span> Shops</button>
+      <button class="tab" data-tab="employees"><span class="ti">👥</span> Employees</button>
+    </nav>
+    <div class="spacer"></div>
+    <span class="who" id="who"></span>
+    <button class="btn sm" onclick="logout()">Log out</button>
+  </header>
+
+  <!-- ===== Dashboard ===== -->
+  <main class="page" id="tab-dashboard">
+    <div class="page-head">
+      <h2>Dashboard</h2>
+      <div class="spacer"></div>
+      <div class="filters">
+        <select id="d-range">
+          <option value="all">All time</option>
+          <option value="today">Today</option>
+          <option value="7">Last 7 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="custom">Custom…</option>
+        </select>
+        <input type="date" id="d-from" class="hidden">
+        <input type="date" id="d-to" class="hidden">
+        <select id="d-city"><option value="">All cities</option></select>
+        <a class="btn" id="d-export">Export calls CSV</a>
+      </div>
+    </div>
+
+    <div class="tiles" id="d-tiles"></div>
+
+    <div class="card card-pad" style="margin-bottom:16px">
+      <div class="bar-head">
+        <h3>Shop status (right now)</h3>
+        <span class="muted small" id="d-progress"></span>
+      </div>
+      <div class="sbar" id="d-sbar"></div>
+      <div class="legend">
+        <span><span class="dot green"></span> Picked</span>
+        <span><span class="dot yellow"></span> Called, not picked</span>
+        <span><span class="dot red"></span> Not called</span>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h3>Employee performance</h3><span class="muted small">tap a name for details</span></div>
+        <div class="table-wrap scroll-y"><table class="rtable">
+          <thead><tr>
+            <th>Employee</th><th class="num">Shops</th><th>Status</th>
+            <th class="num">Calls</th><th class="num">Picked %</th>
+          </tr></thead>
+          <tbody id="d-staff"></tbody>
+        </table></div>
+      </div>
+      <div class="stack">
+        <div class="card">
+          <div class="card-head"><h3>Call results</h3><span class="muted small">selected period</span></div>
+          <div class="card-pad hbars" id="d-outcomes"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>By city</h3></div>
+          <div class="card-pad hbars" id="d-cities"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ===== Shops ===== -->
+  <main class="page hidden" id="tab-shops">
+    <div class="page-head">
+      <h2>Shops</h2>
+      <div class="spacer"></div>
+      <div class="head-actions">
+        <button class="btn" id="s-import">Import CSV</button>
+        <a class="btn" id="s-export">Export CSV</a>
+        <button class="btn primary" id="s-add">+ Add shop</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-pad filters" style="border-bottom:1px solid var(--line)">
+        <input type="search" id="s-q" placeholder="Search name, phone, details…">
+        <select id="s-city"><option value="">All cities</option></select>
+        <select id="s-status">
+          <option value="">All statuses</option>
+          <option value="not_called">🔴 Not called</option>
+          <option value="not_picked">🟡 Not picked</option>
+          <option value="picked">🟢 Picked</option>
+        </select>
+        <select id="s-staff"><option value="">All employees</option><option value="none">— Unassigned —</option></select>
+        <label class="check select-all"><input type="checkbox" id="s-all"> Select all</label>
+        <span class="muted small" id="s-count"></span>
+      </div>
+      <div class="bulkbar hidden" id="s-bulk">
+        <b id="s-selcount"></b>
+        <div class="bulk-group">
+          <span>Assign to</span>
+          <select id="s-bulk-staff"></select>
+          <button class="btn sm primary" id="s-bulk-go">Assign</button>
+        </div>
+        <div class="bulk-group">
+          <span>Set color</span>
+          <select id="s-color">
+            <option value="">Choose…</option>
+            <option value="picked">🟢 Picked</option>
+            <option value="not_picked">🟡 Not picked</option>
+            <option value="not_called">🔴 Not called</option>
+          </select>
+          <button class="btn sm primary" id="s-color-go">Apply</button>
+        </div>
+        <button class="btn sm ghost" id="s-bulk-clear">Clear selection</button>
+      </div>
+      <div class="table-wrap"><table class="rtable">
+        <thead><tr>
+          <th style="width:32px"></th>
+          <th>Shop</th><th>City</th><th>Phone</th><th>Employee</th><th>Status</th>
+          <th class="num">Calls</th><th>Last result</th><th></th>
+        </tr></thead>
+        <tbody id="s-rows"></tbody>
+      </table></div>
+      <div class="pager" id="s-pager"></div>
+    </div>
+  </main>
+
+  <!-- ===== Employees list ===== -->
+  <main class="page hidden" id="tab-employees">
+    <div class="page-head">
+      <h2>Employees</h2>
+      <div class="spacer"></div>
+      <input type="search" id="t-q" placeholder="Search name or username…">
+      <button class="btn primary" id="t-add">+ Add employee</button>
+    </div>
+    <div class="card">
+      <div class="table-wrap"><table class="rtable">
+        <thead><tr>
+          <th>Name</th><th>Username</th><th>Phone</th><th class="num">Shops</th>
+          <th class="num">Calls</th><th>Status</th><th></th>
+        </tr></thead>
+        <tbody id="t-rows"></tbody>
+      </table></div>
+    </div>
+  </main>
+
+  <!-- ===== One employee ===== -->
+  <main class="page hidden" id="tab-employee">
+    <a href="#employees" class="back" id="e-back">‹ All employees</a>
+    <div class="emp-head card card-pad" id="e-head"></div>
+    <div class="tiles" id="e-tiles"></div>
+    <div class="card card-pad" style="margin-bottom:16px">
+      <div class="bar-head"><h3>Assigned shops status</h3><span class="muted small" id="e-progress"></span></div>
+      <div class="sbar" id="e-sbar"></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h3>Assigned shops <span class="muted" id="e-count"></span></h3>
+          <button class="btn sm" id="e-assign">+ Assign more</button>
+        </div>
+        <div class="card-pad filters" style="border-bottom:1px solid var(--line)">
+          <div class="chips" id="e-chips"></div>
+          <input type="search" id="e-q" placeholder="Search shop…">
+        </div>
+        <div class="table-wrap scroll-y tall"><table class="rtable">
+          <thead><tr><th>Shop</th><th>City</th><th>Phone</th><th>Status</th><th class="num">Calls</th><th>Last result</th></tr></thead>
+          <tbody id="e-shops"></tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Recent calls</h3><span class="muted small">last 50</span></div>
+        <div class="card-pad scroll-y tall" id="e-calls"></div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/admin.js"></script>
+</body>
+</html>

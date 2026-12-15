@@ -1,0 +1,22 @@
+{
+  "name": "shop-caller",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node seed.js",
+    "test": "node --test test/",
+    "set-admin-password": "node set-admin-password.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "Admin + staff shop calling CRM",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "connect-mongo": "^5.1.0",
+    "express": "^5.3.0",
+    "express-session": "^1.19.0",
+    "mongodb": "^6.22.0"
+  }
+}
