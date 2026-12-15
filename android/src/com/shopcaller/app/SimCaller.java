@@ -200,7 +200,35 @@ public class SimCaller {
         String shopId = pendingOverlayShopId;
         pendingOverlayShopId = null;
         if (Settings.canDrawOverlays(activity)) fetchAndDial(shopId);
-        else notifyPage("error", "Calls need \"Display over other apps\" so the number stays hidden.");
+        else showUnlockHelp(shopId);
+    }
+
+    /**
+     * Still not allowed after visiting the setting. On Android 13+ an app installed from a file has that
+     * switch greyed out ("Restricted setting") until it is unlocked from App info -> ⋮ -> Allow restricted settings.
+     */
+    private void showUnlockHelp(String shopId) {
+        boolean locked = Build.VERSION.SDK_INT >= 33;
+        String msg = locked
+            ? "If the switch was greyed out (\"Restricted setting\"), unlock it once:\n\n"
+              + "1. Tap \"Open App info\" below\n"
+              + "2. Tap ⋮ (three dots, top right)\n"
+              + "3. Tap \"Allow restricted settings\" and confirm with your PIN\n"
+              + "4. Come back here and tap Call again, then turn the switch on\n\n"
+              + "If you don't see ⋮ or that option, ask your admin."
+            : "Turn on \"Allow display over other apps\" for Shop Caller, then tap Call again.";
+        new AlertDialog.Builder(activity)
+            .setTitle("Allow \"Display over other apps\"")
+            .setMessage(msg)
+            .setPositiveButton(locked ? "Open App info" : "Open setting", (d, w) -> {
+                Intent i = locked
+                    ? new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.getPackageName()))
+                    : new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + activity.getPackageName()));
+                try { activity.startActivity(i); } catch (Exception ignored) { }
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+        notifyPage("error", "Calls need \"Display over other apps\" so the number stays hidden.");
     }
 
     // ---------------------------------------------------------------- the call

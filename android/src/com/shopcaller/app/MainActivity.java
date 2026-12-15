@@ -6,6 +6,12 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
+import android.widget.FrameLayout;
+import android.view.WindowInsetsController;
+import android.view.WindowInsets;
+import android.os.Build;
+import android.graphics.Insets;
+import android.graphics.Color;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
@@ -35,7 +41,36 @@ public class MainActivity extends Activity {
         home = getString(R.string.app_url);
         web = new WebView(this);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        setContentView(web);
+        // Android 15 draws apps under the status bar and the gesture bar. Keep the page between them
+        // (else the top bar's Refresh / Log out sit under the clock and can't be tapped), and above
+        // the keyboard so the remarks box stays visible while typing.
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+        root.addView(web, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+                return WindowInsets.CONSUMED;
+            });
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(light, light); // dark icons on the white bars
+            }
+        }
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(Color.WHITE);
+            getWindow().setNavigationBarColor(Color.WHITE);
+            if (Build.VERSION.SDK_INT < 30) {
+                getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | (Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
+            }
+        }
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
