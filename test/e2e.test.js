@@ -94,6 +94,23 @@ test('login: wrong password, right password, logged-out access', async () => {
   await out.login('admin', 'admin123');
   await out.post('/api/logout');
   assert.equal((await out.get('/api/me')).status, 401, 'logout ends the session');
+
+  // Regression: with MongoDB, the logout's database delete once raced the login's background save,
+  // so a logged-out session could come back. Hammer it.
+  for (let i = 0; i < 15; i++) {
+    const c = new Client();
+    await c.login('admin', 'admin123');
+    await c.post('/api/logout');
+    assert.equal((await c.get('/api/me')).status, 401, `logout #${i + 1} must stick`);
+  }
+});
+
+test('masked numbers always show the country code', () => {
+  const { maskPhone } = require('../calling');
+  assert.equal(maskPhone('9829022334'), '+91 98••• ••334');
+  assert.equal(maskPhone('09829022334'), '+91 98••• ••334');
+  assert.equal(maskPhone('+91 98290 11223'), '+91 98••• ••223');
+  assert.equal(maskPhone('+1 415 555 0100'), '+1 41••• ••100');
 });
 
 test('pages are served', async () => {

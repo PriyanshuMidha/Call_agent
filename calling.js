@@ -28,7 +28,9 @@ function maskPhone(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 7) return '•••••';
   const local = digits.slice(-10);
-  const cc = digits.slice(0, -10);
+  let cc = digits.slice(0, -10);
+  if (cc === '' || cc === '0') cc = '91'; // plain 10-digit Indian number (or 0-prefixed): show as +91
+
   return `${cc ? `+${cc} ` : ''}${local.slice(0, 2)}••• ••${local.slice(-3)}`;
 }
 
