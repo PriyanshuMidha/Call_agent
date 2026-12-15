@@ -6,6 +6,11 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
+import android.widget.Toast;
+import android.webkit.WebChromeClient;
+import android.webkit.URLUtil;
+import android.os.Environment;
+import android.app.DownloadManager;
 import android.widget.FrameLayout;
 import android.view.WindowInsetsController;
 import android.view.WindowInsets;
@@ -109,6 +114,29 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap icon) {
                 CookieManager.getInstance().flush();
+            }
+        });
+
+        // Let pages show alert()/confirm() (a bare WebView silently answers "no" to confirm()).
+        web.setWebChromeClient(new WebChromeClient());
+
+        // CSV exports: save to the phone's Downloads folder, logged in as the current user.
+        web.setDownloadListener((url, userAgent, disposition, mime, length) -> {
+            try {
+                String name = URLUtil.guessFileName(url, disposition, mime);
+                DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null) r.addRequestHeader("Cookie", cookie);
+                r.addRequestHeader("User-Agent", userAgent);
+                r.setMimeType(mime);
+                r.setTitle(name);
+                r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                if (Build.VERSION.SDK_INT >= 29) r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                else r.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+                ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+                Toast.makeText(this, "Downloading " + name + " (see Downloads)", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         });
 

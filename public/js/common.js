@@ -177,3 +177,24 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   setInterval(ping, 4 * 60 * 1000);
   document.addEventListener('visibilitychange', ping);
 })();
+
+// ---- Our own "Are you sure?" box --------------------------------------------------------------
+// The phone app's WebView silently answers "No" to the browser's confirm(), so deletes never ran there.
+// This works the same in the app and in any browser. Resolves true only when the red button is tapped.
+function askConfirm(message, okLabel = 'Delete') {
+  return new Promise((resolve) => {
+    const back = document.createElement('div');
+    back.className = 'modal-back confirm-back';
+    back.innerHTML = `<div class="modal confirm-box" role="alertdialog" aria-modal="true">
+      <div class="modal-body"><p class="confirm-msg"></p></div>
+      <div class="modal-foot"><button type="button" class="btn" data-no>Cancel</button>
+      <button type="button" class="btn danger-fill" data-yes></button></div></div>`;
+    back.querySelector('.confirm-msg').textContent = message;
+    back.querySelector('[data-yes]').textContent = okLabel;
+    const done = (v) => { back.remove(); resolve(v); };
+    back.querySelector('[data-no]').addEventListener('click', () => done(false));
+    back.querySelector('[data-yes]').addEventListener('click', () => done(true));
+    back.addEventListener('mousedown', (e) => { if (e.target === back) done(false); });
+    document.body.appendChild(back);
+  });
+}

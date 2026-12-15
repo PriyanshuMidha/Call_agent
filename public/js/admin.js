@@ -159,7 +159,7 @@ function openCleanup() {
     const months = picked();
     const names = months.map(monthName).join(', ');
     const warn = downloaded ? '' : '\n\nYou have not downloaded a copy (CSV) of these calls.';
-    if (!confirm(`Delete ${count()} calls from ${names}?\n\nThis cannot be undone.${warn}`)) return;
+    if (!(await askConfirm(`Delete ${count()} calls from ${names}?\n\nThis cannot be undone.${warn}`, `Delete ${count()} calls`))) return;
     const err = m.querySelector('.error');
     try {
       $('cl-delete').disabled = true;
@@ -407,7 +407,7 @@ window.editShop = (id) => {
 
 window.deleteShop = async (id) => {
   const s = shops.find((x) => x.id === id);
-  if (!confirm(`Delete "${s.name}" and its ${s.call_count} call record(s)? This cannot be undone.`)) return;
+  if (!(await askConfirm(`Delete "${s.name}" and its ${s.call_count} call record(s)? This cannot be undone.`, 'Delete shop'))) return;
   try {
     await api(`/api/admin/shops/${id}`, { method: 'DELETE' });
     toast('Shop deleted'); selected.delete(id); loadShops();
@@ -680,7 +680,7 @@ window.changePassword = (id) => {
 
 window.setActive = async (id, active) => {
   const u = findEmployee(id);
-  if (!active && !confirm(`Deactivate ${u.name}? They are logged out now and cannot log in until you activate them again. Their shops stay assigned.`)) return;
+  if (!active && !(await askConfirm(`Deactivate ${u.name}? They are logged out now and cannot log in until you activate them again. Their shops stay assigned.`, 'Deactivate'))) return;
   try {
     await api(`/api/admin/staff/${id}`, { method: 'PUT', body: { active } });
     toast(active ? `${u.name} can log in again` : `${u.name} is deactivated`);
@@ -691,7 +691,7 @@ window.setActive = async (id, active) => {
 window.deleteEmployee = async (id) => {
   const u = findEmployee(id);
   const n = emp && emp.employee.id === id ? emp.stats.shops : (u.shop_count || 0);
-  if (!confirm(`Delete ${u.name} (${u.username})?\n\nTheir ${n} shop(s) become unassigned. Their past calls stay in the history. This cannot be undone.`)) return;
+  if (!(await askConfirm(`Delete ${u.name} (${u.username})?\n\nTheir ${n} shop(s) become unassigned. Their past calls stay in the history. This cannot be undone.`, 'Delete employee'))) return;
   try {
     const r = await api(`/api/admin/staff/${id}`, { method: 'DELETE' });
     toast(`${u.name} deleted. ${r.unassigned} shop(s) now unassigned.`);
