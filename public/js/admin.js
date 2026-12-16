@@ -485,10 +485,10 @@ $('s-import').addEventListener('click', () => {
     const r = await api('/api/admin/shops/import', { method: 'POST', body });
     if (r.errors.length) {
       const err = document.querySelector('#modal .error');
-      err.innerHTML = `Imported ${r.added}. Skipped ${r.errors.length}:<br>${r.errors.map(esc).join('<br>')}`;
+      err.innerHTML = `Imported ${r.added}.${r.duplicates ? ` ${r.duplicates} already in the list (skipped).` : ''} Skipped ${r.errors.length}:<br>${r.errors.map(esc).join('<br>')}`;
       err.classList.remove('hidden');
     } else closeModal();
-    toast(`Imported ${r.added} shop(s)`);
+    toast(`Imported ${r.added} shop(s)${r.duplicates ? ` · ${r.duplicates} already in the list, skipped` : ''}`);
     await reloadMeta(); loadShops();
   });
 });

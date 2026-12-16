@@ -366,6 +366,10 @@ admin.post('/shops/import', (req, res) => {
     return bad(res, 'CSV header must include: name, city, phone (optional: details, employee_username)');
   }
   const added = [], errors = [];
+  // Same mobile already in the list (or earlier in this file) -> skip, so importing twice adds nothing.
+  const last10 = (p) => String(p || '').replace(/\D/g, '').slice(-10);
+  const known = new Set(db.shops.map((x) => last10(x.phone)));
+  let duplicates = 0;
   rows.slice(1).forEach((r, i) => {
     const get = (n) => (col(n) >= 0 ? (r[col(n)] || '').trim() : '');
     let staff_id = null;
@@ -379,12 +383,14 @@ admin.post('/shops/import', (req, res) => {
       { name: get('name'), details: get('details'), city: get('city'), phone: get('phone'), staff_id },
       { details: '', staff_id: null });
     if (error) { errors.push(`Row ${i + 2}: ${error}`); return; }
+    if (known.has(last10(shop.phone))) { duplicates++; return; }
+    known.add(last10(shop.phone));
     Object.assign(shop, { id: db.nextId('shops'), status: 'not_called', last_called_at: null, created_at: new Date().toISOString() });
     db.shops.push(shop);
     added.push(shop.id);
   });
   db.save();
-  res.json({ added: added.length, errors });
+  res.json({ added: added.length, duplicates, errors });
 });
 
 // ---------- admin: dashboard ----------
