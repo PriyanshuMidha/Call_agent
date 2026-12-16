@@ -39,19 +39,20 @@ window.refreshPage = () => route(); // refresh button / pull-down: reload the op
 
 function route() {
   const [name, arg] = location.hash.slice(1).split('/');
-  const view = ['dashboard', 'shops', 'employees', 'employee'].includes(name) ? name : 'dashboard';
+  const view = ['dashboard', 'shops', 'employees', 'employee', 'reports'].includes(name) ? name : 'dashboard';
   const tab = view === 'employee' ? 'employees' : view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
   document.querySelectorAll('main.page').forEach((m) => m.classList.toggle('hidden', m.id !== `tab-${view}`));
   window.scrollTo(0, 0);
   closeModal();
-  ({ dashboard: loadDashboard, shops: loadShops, employees: loadEmployees, employee: () => loadEmployee(Number(arg)) })[view]();
+  ({ dashboard: loadDashboard, shops: loadShops, employees: loadEmployees, employee: () => loadEmployee(Number(arg)),
+    reports: () => loadReports(arg || '') })[view]();
 }
 
 async function reloadMeta() {
   [meta, staffList] = await Promise.all([api('/api/meta'), api('/api/admin/staff')]);
   const cityOpts = meta.cities.map((c) => `<option>${esc(c)}</option>`).join('');
-  for (const id of ['d-city', 's-city']) {
+  for (const id of ['d-city', 's-city', 'r-city']) {
     const sel = $(id); const v = sel.value;
     sel.innerHTML = `<option value="">All cities</option>${cityOpts}`;
     sel.value = v;
@@ -60,6 +61,9 @@ async function reloadMeta() {
   const sf = $('s-staff'); const v = sf.value;
   sf.innerHTML = `<option value="">All employees</option><option value="none">— Unassigned —</option>${staffOpts}`;
   sf.value = v;
+  const rs = $('r-staff'); const rv = rs.value;
+  rs.innerHTML = `<option value="">All employees</option><option value="none">— Unassigned —</option>${staffOpts}`;
+  rs.value = rv;
   $('s-bulk-staff').innerHTML = `${staffOpts}<option value="">— Unassign —</option>`;
 }
 
@@ -179,24 +183,9 @@ document.addEventListener('DOMContentLoaded', () => {
   if (b) b.addEventListener('click', () => (storageInfo ? openCleanup() : loadStorage().then(openCleanup)));
 });
 
-async function loadWhatsApp() {
-  const d = await api('/api/admin/whatsapp');
-  $('wa-limit').textContent = `Limit: ${d.limit_per_day} per employee per day`;
-  const rows = d.list.slice(0, 30);
-  $('wa-list').innerHTML = rows.length ? `<div class="history">${rows.map((w) => `
-    <div class="hist-item clickable" onclick="openShop(${w.shop_id})">
-      <span class="dot" style="background:var(--wa)"></span>
-      <div>
-        <div><b>${esc(w.shop)}</b> · ${esc(w.city)} · <a href="${telHref(w.phone)}" onclick="event.stopPropagation()">${esc(w.phone)}</a></div>
-        <div class="meta">Shown to <b>${esc(w.staff_name || '?')}</b> · ${esc(fmtWhen(w.created_at))}${w.remarks ? ` · ${esc(w.remarks)}` : ''}</div>
-      </div>
-    </div>`).join('')}</div>${d.list.length > 30 ? `<div class="muted small" style="margin-top:8px">Showing the latest 30 of ${d.list.length}. All are in the calls CSV (result "Add to WhatsApp").</div>` : ''}`
-    : '<div class="empty">No numbers shown yet. When an employee marks a call "Add to WhatsApp", it is listed here.</div>';
-}
-
 async function loadDashboard() {
   loadStorage().catch(() => {});
-  loadWhatsApp().catch(() => {});
+  loadPie($('d-city').value).catch(() => {});
   const range = dashRange();
   const city = $('d-city').value;
   $('d-export').href = `/api/admin/export/calls.csv${qs(range)}`;
@@ -212,7 +201,6 @@ async function loadDashboard() {
     ['', 'Total shops', s.total_shops, `${s.unassigned} unassigned`],
   ]);
 
-  $('d-sbar').outerHTML = sbar(s.green, s.yellow, s.red, s.blue || 0).replace('class="sbar"', 'class="sbar" id="d-sbar"');
   $('d-progress').textContent = `${s.total_shops - s.red} of ${s.total_shops} shops called at least once`;
 
   $('d-staff').innerHTML = s.staff.length ? s.staff.map((st) => `
@@ -721,3 +709,145 @@ window.deleteEmployee = async (id) => {
     go('employees');
   } catch (ex) { toast(ex.message, true); }
 };
+
+// ===================== Reports =====================
+const pctTxt = (n, t) => (!t || !n ? '0%' : n / t < 0.01 ? '<1%' : `${Math.round((n / t) * 100)}%`);
+// Categories: shop colour, with WhatsApp split out of green and Rejected out of yellow.
+// Colours checked for colour-blind separation (dataviz validator); each always has its name next to it.
+const CATS = [
+  { key: 'whatsapp', label: 'WhatsApp', icon: '💬', color: '#0891b2' },
+  { key: 'picked', label: 'Picked', icon: '🟢', color: '#16a34a' },
+  { key: 'callback', label: 'Call later', icon: '🔵', color: '#2563eb' },
+  { key: 'not_picked', label: 'Not picked', icon: '🟡', color: '#d99a06' },
+  { key: 'rejected', label: 'Rejected', icon: '⛔', color: '#9333ea' },
+  { key: 'not_called', label: 'Not called', icon: '🔴', color: '#dc2626' },
+];
+const CAT = Object.fromEntries(CATS.map((c) => [c.key, c]));
+const catPill = (k) => `<span class="cat-pill" style="--c:${CAT[k].color}"><span class="dot" style="background:${CAT[k].color}"></span>${CAT[k].label}</span>`;
+
+// Donut chart: one slice per category, 2px white gaps, hover shows the count, tap opens the report.
+function pieSvg(counts, total) {
+  const R = 80, r0 = 50, C = 100;
+  const pt = (a, rad) => [C + rad * Math.sin(a), C - rad * Math.cos(a)];
+  let a = 0;
+  const shown = CATS.filter((c) => counts[c.key] > 0);
+  const slices = shown.map((c) => {
+    const n = counts[c.key];
+    const frac = n / total;
+    const a0 = a; a += frac * Math.PI * 2;
+    const tip = `${c.label}: ${n} (${Math.round(frac * 100)}%)`;
+    if (shown.length === 1) {
+      return `<g class="slice" data-cat="${c.key}"><title>${esc(tip)}</title>
+        <circle cx="${C}" cy="${C}" r="${(R + r0) / 2}" fill="none" stroke="${c.color}" stroke-width="${R - r0}"/></g>`;
+    }
+    const big = a - a0 > Math.PI ? 1 : 0;
+    const [x1, y1] = pt(a0, R), [x2, y2] = pt(a, R), [x3, y3] = pt(a, r0), [x4, y4] = pt(a0, r0);
+    return `<g class="slice" data-cat="${c.key}"><title>${esc(tip)}</title>
+      <path d="M${x1},${y1} A${R},${R} 0 ${big} 1 ${x2},${y2} L${x3},${y3} A${r0},${r0} 0 ${big} 0 ${x4},${y4} Z"
+        fill="${c.color}" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></g>`;
+  }).join('');
+  return `<svg viewBox="0 0 200 200" role="img" aria-label="Shop status: ${CATS.map((c) => `${c.label} ${counts[c.key]}`).join(', ')}">
+    ${slices || `<circle cx="${C}" cy="${C}" r="${(R + r0) / 2}" fill="none" stroke="#e4e7ee" stroke-width="${R - r0}"/>`}
+    <text x="${C}" y="${C - 2}" text-anchor="middle" class="pie-total">${total}</text>
+    <text x="${C}" y="${C + 16}" text-anchor="middle" class="pie-sub">shops</text></svg>`;
+}
+
+function legendHtml(counts, total) {
+  return CATS.map((c) => `
+    <button type="button" class="pl-row" data-cat="${c.key}">
+      <span class="dot" style="background:${c.color}"></span>
+      <span class="pl-label">${c.label}</span>
+      <span class="pl-n">${counts[c.key]}</span>
+      <span class="pl-pct">${pctTxt(counts[c.key], total)}</span>
+    </button>`).join('');
+}
+
+async function loadPie(city) {
+  const d = await api(`/api/admin/report${qs({ city })}`);
+  $('d-pie').innerHTML = pieSvg(d.counts, d.total);
+  $('d-pie-legend').innerHTML = legendHtml(d.counts, d.total);
+}
+['d-pie', 'd-pie-legend'].forEach((id) => $(id).addEventListener('click', (e) => {
+  const t = e.target.closest('[data-cat]');
+  if (t) go(`reports/${t.dataset.cat}`);
+}));
+
+let repCat = '';
+let repRows = [];
+function repFilters() {
+  const v = $('r-range').value;
+  const range = v === 'today' ? { from: today(), to: today() } : v === '7' ? { from: today(-6), to: today() }
+    : v === '30' ? { from: today(-29), to: today() } : v === 'custom' ? { from: $('r-from').value, to: $('r-to').value } : {};
+  return { ...range, city: $('r-city').value, staff_id: $('r-staff').value };
+}
+
+async function loadReports(cat) {
+  repCat = CAT[cat] ? cat : '';
+  if (!$('r-city').options.length || $('r-city').options.length < 2) await reloadMeta();
+  const f = repFilters();
+  $('r-note').textContent = f.from || f.to
+    ? 'Showing shops whose last call was in this period (shops never called are left out).'
+    : 'Each shop is counted once, by its latest result.';
+  const [sum, list] = await Promise.all([
+    api(`/api/admin/report${qs(f)}`),
+    api(`/api/admin/report/list${qs({ ...f, cat: repCat, limit: 2000 })}`),
+  ]);
+
+  $('r-cats').innerHTML = `<button type="button" class="rep-cat ${repCat ? '' : 'sel'}" data-cat="" style="--c:#1c2230">
+      <div class="rc-label">All shops</div><div class="rc-n">${sum.total}</div><div class="rc-sub">&nbsp;</div></button>` +
+    CATS.map((c) => `<button type="button" class="rep-cat ${repCat === c.key ? 'sel' : ''}" data-cat="${c.key}" style="--c:${c.color}">
+      <div class="rc-label"><span class="dot" style="background:${c.color}"></span>${c.label}</div>
+      <div class="rc-n">${sum.counts[c.key]}</div>
+      <div class="rc-sub">${pctTxt(sum.counts[c.key], sum.total)} of shops</div></button>`).join('');
+
+  $('r-staff-head').innerHTML = `<th>Employee</th><th class="num">Shops</th>${CATS.map((c) =>
+    `<th class="num"><span class="dot" style="background:${c.color}"></span> ${c.label}</th>`).join('')}`;
+  $('r-staff-rows').innerHTML = sum.by_staff.length ? sum.by_staff.map((st) => `
+    <tr>
+      ${td('Employee', st.id ? `<a class="emp-link" href="#employee/${st.id}">${esc(st.name)}</a>` : `<span class="muted">${esc(st.name)}</span>`, 'card-title')}
+      ${td('Shops', st.total, 'num')}
+      ${CATS.map((c) => td(c.label, st[c.key] ? `<a class="rep-n" data-staff="${st.id || 'none'}" data-cat="${c.key}">${st[c.key]}</a>` : '<span class="muted">0</span>', 'num')).join('')}
+    </tr>`).join('') : '<tr><td colspan="8" class="empty">No shops</td></tr>';
+
+  repRows = list.rows;
+  $('r-list-title').innerHTML = repCat ? catPill(repCat) : 'All shops';
+  $('r-export').href = `/api/admin/export/report.csv${qs({ ...f, cat: repCat })}`;
+  $('r-more').textContent = list.total > list.rows.length ? `Showing ${list.rows.length} of ${list.total}. Export CSV has all of them.` : '';
+  renderReportRows();
+  if (repCat) $('r-list-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function renderReportRows() {
+  const q = $('r-q').value.toLowerCase().trim();
+  const rows = repRows.filter((v) => !q || `${v.name} ${v.city} ${v.phone} ${v.staff_name || ''} ${v.last_by || ''}`.toLowerCase().includes(q));
+  $('r-list-count').textContent = `${rows.length} shop(s)`;
+  $('r-rows').innerHTML = rows.length ? rows.slice(0, 500).map((v) => `
+    <tr class="clickable" onclick="openShop(${v.id})">
+      ${td('Shop', `<b>${esc(v.name)}</b><div class="small muted">${esc(v.city)}</div>`, 'card-title')}
+      ${td('Number', v.phone ? `<a href="${telHref(v.phone)}" onclick="event.stopPropagation()">${esc(v.phone)}</a>` : '<span class="muted">No number</span>', 'nowrap')}
+      ${td('Result', `${catPill(v.cat)}${v.callback_at ? `<div class="small">🕐 ${esc(fmtLater(v.callback_at))}</div>` : ''}`)}
+      ${td('Assigned to', v.staff_name ? esc(v.staff_name) : '<span class="muted">Unassigned</span>')}
+      ${td('Last call', v.last_called_at ? `${esc(fmtWhen(v.last_called_at))}${v.last_by ? `<div class="small muted">by ${esc(v.last_by)}</div>` : ''}` : '<span class="muted">—</span>')}
+      ${td('Remarks', v.last_remarks ? esc(v.last_remarks) : '<span class="muted">—</span>')}
+    </tr>`).join('') : '<tr><td colspan="6" class="empty">No shops in this group</td></tr>';
+}
+
+$('r-cats').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cat]');
+  if (b) go(b.dataset.cat ? `reports/${b.dataset.cat}` : 'reports');
+});
+$('r-staff-rows').addEventListener('click', (e) => {
+  const a = e.target.closest('.rep-n');
+  if (!a) return;
+  $('r-staff').value = a.dataset.staff;
+  go(`reports/${a.dataset.cat}`);
+});
+$('r-range').addEventListener('change', () => {
+  const custom = $('r-range').value === 'custom';
+  $('r-from').classList.toggle('hidden', !custom);
+  $('r-to').classList.toggle('hidden', !custom);
+  if (custom && !$('r-from').value) { $('r-from').value = today(-6); $('r-to').value = today(); }
+  loadReports(repCat);
+});
+['r-from', 'r-to', 'r-city', 'r-staff'].forEach((id) => $(id).addEventListener('change', () => loadReports(repCat)));
+$('r-q').addEventListener('input', renderReportRows);

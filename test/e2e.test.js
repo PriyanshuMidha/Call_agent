@@ -582,3 +582,30 @@ test('call results: call me later (blue, needs a time) and WhatsApp (shows numbe
   assert.equal(theirs.phone_full, undefined);
   assert.equal(theirs.wa_by, undefined);
 });
+
+test('reports: counts per result, drill-down list, employee filter, CSV, admin only', async () => {
+  const c = await loginAs('admin', 'admin123');
+  const sum = (await c.get('/api/admin/report')).data;
+  const cats = ['whatsapp', 'picked', 'callback', 'not_picked', 'rejected', 'not_called'];
+  assert.deepEqual(Object.keys(sum.counts).sort(), [...cats].sort());
+  assert.equal(cats.reduce((n, k) => n + sum.counts[k], 0), sum.total, 'every shop counted once');
+  assert.equal(sum.by_staff.reduce((n, s) => n + s.total, 0), sum.total);
+  assert.ok(sum.counts.whatsapp >= 1, 'WhatsApp shop from the earlier test');
+
+  const wa = (await c.get('/api/admin/report/list?cat=whatsapp')).data;
+  assert.equal(wa.total, sum.counts.whatsapp);
+  const row = wa.rows.find((r) => r.name === 'WA Shop');
+  assert.ok(row && row.phone && row.last_by === 'Wa Worker', JSON.stringify(row));
+
+  const st = sum.by_staff.find((s) => s.id && s.rejected + s.not_picked > 0) || sum.by_staff[0];
+  const mine = (await c.get(`/api/admin/report/list?staff_id=${st.id}`)).data;
+  assert.equal(mine.total, st.total);
+
+  const csv = await fetch(`${BASE}/api/admin/export/report.csv?cat=whatsapp`, { headers: { cookie: c.cookie } });
+  assert.equal(csv.status, 200);
+  assert.equal((await csv.text()).trim().split('\n').length - 1, sum.counts.whatsapp);
+
+  const emp = await loginAs('waworker', 'pass9');
+  assert.equal((await emp.get('/api/admin/report')).status, 403);
+  assert.equal((await emp.get('/api/admin/report/list?cat=whatsapp')).status, 403);
+});

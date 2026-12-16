@@ -83,7 +83,16 @@ function shopView(s, idx = callIndex()) {
     call_count: e.count + (s.archived_calls || 0),
     last_outcome: e.last ? e.last.outcome : (s.last_outcome ?? null),
     last_remarks: e.last ? e.last.remarks : (s.last_remarks ?? null),
+    last_by: e.last ? userName(e.last.staff_id) : null,
   };
+}
+
+// Report categories: the shop's colour, with WhatsApp split out of green and Rejected out of yellow.
+const REPORT_CATS = ['whatsapp', 'picked', 'callback', 'not_picked', 'rejected', 'not_called'];
+function reportCat(v) {
+  if (v.status === 'picked') return v.last_outcome === WHATSAPP ? 'whatsapp' : 'picked';
+  if (v.status === 'not_picked') return v.last_outcome === 'Rejected' ? 'rejected' : 'not_picked';
+  return v.status; // callback, not_called
 }
 
 function shopViews(list) {
@@ -516,6 +525,68 @@ admin.get('/stats', (req, res) => {
     by_outcome: Object.entries(byOutcome).map(([outcome, n]) => ({ outcome, n })).sort((a, b) => b.n - a.n),
     by_city: Object.values(byCity).sort((a, b) => a.city.localeCompare(b.city)),
   });
+});
+
+// ---------- reports ----------
+// Filters: city, staff_id (assigned employee, or 'none'), from/to (date of the last call; shops never
+// called have no date, so a date range leaves them out).
+function reportShops(q) {
+  const ranged = q.from || q.to;
+  return shopViews(filterShops(db.shops, { city: q.city, staff_id: q.staff_id }))
+    .filter((v) => !ranged || (v.last_called_at && inRange(v.last_called_at, q.from, q.to)))
+    .map((v) => ({ ...v, cat: reportCat(v) }));
+}
+
+admin.get('/report', (req, res) => {
+  const list = reportShops(req.query);
+  const zero = () => Object.fromEntries(REPORT_CATS.map((c) => [c, 0]));
+  const counts = zero();
+  const byStaff = new Map();
+  for (const v of list) {
+    counts[v.cat]++;
+    const key = v.staff_id || 0;
+    if (!byStaff.has(key)) byStaff.set(key, { id: v.staff_id, name: v.staff_name || '— Unassigned —', total: 0, ...zero() });
+    const row = byStaff.get(key);
+    row[v.cat]++;
+    row.total++;
+  }
+  res.json({
+    total: list.length, counts,
+    by_staff: [...byStaff.values()].sort((a, b) => (a.id ? 0 : 1) - (b.id ? 0 : 1) || a.name.localeCompare(b.name)),
+  });
+});
+
+function reportRows(q) {
+  const cat = REPORT_CATS.includes(q.cat) ? q.cat : null;
+  return reportShops(q).filter((v) => !cat || v.cat === cat)
+    .sort((a, b) => String(b.last_called_at || '').localeCompare(String(a.last_called_at || '')) || a.name.localeCompare(b.name));
+}
+
+admin.get('/report/list', (req, res) => {
+  const rows = reportRows(req.query);
+  const limit = Math.min(Number(req.query.limit) || 500, 5000);
+  res.json({
+    total: rows.length,
+    rows: rows.slice(0, limit).map((v) => ({
+      id: v.id, name: v.name, city: v.city, phone: v.phone, details: v.details, cat: v.cat, status: v.status,
+      staff_name: v.staff_name, last_by: v.last_by, last_outcome: v.last_outcome, last_remarks: v.last_remarks,
+      last_called_at: v.last_called_at, callback_at: v.callback_at || null, calls: v.call_count,
+    })),
+  });
+});
+
+const CAT_LABEL = { whatsapp: 'WhatsApp', picked: 'Picked', callback: 'Call later', not_picked: 'Not picked', rejected: 'Rejected', not_called: 'Not called' };
+admin.get('/export/report.csv', (req, res) => {
+  const head = ['shop', 'city', 'phone', 'result', 'assigned_employee', 'last_call_by', 'last_called_at', 'call_back_at', 'calls', 'remarks', 'details'];
+  const lines = [head.join(',')];
+  for (const v of reportRows(req.query)) {
+    lines.push([v.name, v.city, v.phone, CAT_LABEL[v.cat], v.staff_name, v.last_by, v.last_called_at, v.callback_at,
+      v.call_count, v.last_remarks, v.details].map(csvCell).join(','));
+  }
+  const name = `report-${REPORT_CATS.includes(req.query.cat) ? req.query.cat : 'all'}.csv`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+  res.send(lines.join('\n'));
 });
 
 function csvCell(v) {

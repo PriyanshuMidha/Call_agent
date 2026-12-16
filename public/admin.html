@@ -17,6 +17,7 @@
       <button class="tab active" data-tab="dashboard"><span class="ti">📊</span> Dashboard</button>
       <button class="tab" data-tab="shops"><span class="ti">🏪</span> Shops</button>
       <button class="tab" data-tab="employees"><span class="ti">👥</span> Employees</button>
+      <button class="tab" data-tab="reports"><span class="ti">📋</span> Reports</button>
     </nav>
     <div class="spacer"></div>
     <span class="who" id="who"></span>
@@ -46,18 +47,16 @@
 
     <div class="tiles" id="d-tiles"></div>
 
-    <div class="card card-pad" style="margin-bottom:16px">
+    <div class="card card-pad pie-card" style="margin-bottom:16px">
       <div class="bar-head">
         <h3>Shop status (right now)</h3>
         <span class="muted small" id="d-progress"></span>
       </div>
-      <div class="sbar" id="d-sbar"></div>
-      <div class="legend">
-        <span><span class="dot green"></span> Picked</span>
-        <span><span class="dot blue"></span> Call later</span>
-        <span><span class="dot yellow"></span> Called, not picked</span>
-        <span><span class="dot red"></span> Not called</span>
+      <div class="pie-wrap">
+        <div class="pie-box" id="d-pie"></div>
+        <div class="pie-legend" id="d-pie-legend"></div>
       </div>
+      <div class="muted small">Tap a colour to see those shops in Reports.</div>
     </div>
 
     <div class="grid-2">
@@ -83,12 +82,6 @@
       </div>
     </div>
 
-    <!-- Every time an employee was shown a shop's full number for WhatsApp. -->
-    <div class="card" id="d-wa">
-      <div class="card-head"><h3>💬 Numbers shown for WhatsApp</h3><span class="muted small" id="wa-limit"></span></div>
-      <div id="wa-list" class="card-pad"></div>
-    </div>
-
     <!-- Storage: admin only. Shows database space; old call history can be deleted month by month. -->
     <div class="card storage-card" id="d-storage">
       <div class="card-head"><h3>🗄️ Storage</h3><span class="muted small" id="st-plan"></span></div>
@@ -98,6 +91,55 @@
         <div class="muted small" id="st-note" style="margin-top:8px"></div>
         <button type="button" class="btn" id="st-clean" style="margin-top:12px">🧹 Clean up call history</button>
       </div>
+    </div>
+  </main>
+
+  <!-- ===== Reports ===== -->
+  <main class="page hidden" id="tab-reports">
+    <div class="page-head">
+      <h2>Reports</h2>
+      <div class="spacer"></div>
+      <div class="filters">
+        <select id="r-range">
+          <option value="all">All time</option>
+          <option value="today">Called today</option>
+          <option value="7">Called last 7 days</option>
+          <option value="30">Called last 30 days</option>
+          <option value="custom">Custom…</option>
+        </select>
+        <input type="date" id="r-from" class="hidden">
+        <input type="date" id="r-to" class="hidden">
+        <select id="r-city"><option value="">All cities</option></select>
+        <select id="r-staff"><option value="">All employees</option></select>
+      </div>
+    </div>
+    <p class="muted small" id="r-note" style="margin:-6px 0 12px"></p>
+
+    <div class="rep-cats" id="r-cats"></div>
+
+    <div class="card" id="r-list-card">
+      <div class="card-head">
+        <h3 id="r-list-title">All shops</h3>
+        <span class="muted small" id="r-list-count"></span>
+        <div class="spacer"></div>
+        <input type="search" id="r-q" placeholder="Search shop, number…">
+        <a class="btn sm" id="r-export">⬇ Export CSV</a>
+      </div>
+      <div class="table-wrap"><table class="rtable">
+        <thead><tr>
+          <th>Shop</th><th>Number</th><th>Result</th><th>Assigned to</th><th>Last call</th><th>Remarks</th>
+        </tr></thead>
+        <tbody id="r-rows"></tbody>
+      </table></div>
+      <div class="muted small card-pad" id="r-more"></div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><h3>By employee</h3><span class="muted small">tap a number to see those shops</span></div>
+      <div class="table-wrap"><table class="rtable rep-staff">
+        <thead><tr id="r-staff-head"></tr></thead>
+        <tbody id="r-staff-rows"></tbody>
+      </table></div>
     </div>
   </main>
 
