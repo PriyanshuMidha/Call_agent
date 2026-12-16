@@ -524,3 +524,61 @@ test('shops without a number: can be added and imported, cannot be called, no du
   assert.equal(sim.status, 400);
   assert.match((await sim.json()).error, /no phone number/);
 });
+
+test('call results: call me later (blue, needs a time) and WhatsApp (shows number only after a call)', async () => {
+  const c = await loginAs('admin', 'admin123');
+  assert.equal((await c.post('/api/admin/staff', { name: 'Wa Worker', username: 'waworker', password: 'pass9', phone: '+91 90000 77777' })).status, 200);
+  const other = 'waother';
+  assert.equal((await c.post('/api/admin/staff', { name: 'Wa Other', username: other, password: 'pass9' })).status, 200);
+  const staffList = (await c.get('/api/admin/staff')).data;
+  const wid = staffList.find((u) => u.username === 'waworker').id;
+  const shop = (await c.post('/api/admin/shops', { name: 'WA Shop', city: 'Gaya', phone: '98765 43210', staff_id: wid })).data;
+  const w = await loginAs('waworker', 'pass9');
+  const post = (body) => w.post(`/api/staff/shops/${shop.id}/calls`, body);
+
+  // Normal result: number is never in the reply
+  let r = await post({ outcome: 'Not picked' });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.shop.phone, undefined, 'no real number in the reply');
+  assert.equal(r.data.shop.phone_full, undefined);
+
+  // Call me later: needs a valid time; shop turns blue and keeps the time
+  assert.equal((await post({ outcome: 'Call me later' })).status, 400);
+  assert.equal((await post({ outcome: 'Call me later', callback_at: new Date(Date.now() + 90 * 86400000).toISOString() })).status, 400);
+  const when = new Date(Date.now() + 3600000).toISOString();
+  r = await post({ outcome: 'Call me later', callback_at: when });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.shop.status, 'callback');
+  assert.equal(r.data.shop.color, 'blue');
+  assert.equal(r.data.shop.callback_at, when);
+  assert.ok((await w.get('/api/staff/stats')).data.callbacks_due >= 1);
+  assert.equal((await c.get('/api/admin/stats')).data.blue >= 1, true);
+
+  // WhatsApp without calling first: refused, number stays hidden
+  r = await post({ outcome: 'Add to WhatsApp' });
+  assert.equal(r.status, 400);
+  assert.match(r.data.error, /Call the shop first/);
+  let mine = (await w.get('/api/staff/shops')).data.find((s) => s.id === shop.id);
+  assert.equal(mine.phone_full, undefined);
+
+  // After a call: allowed, full number + WhatsApp link, call-back cleared
+  assert.equal((await w.post(`/api/staff/shops/${shop.id}/dial`, {})).status, 200);
+  r = await post({ outcome: 'Add to WhatsApp', remarks: 'send catalogue' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.shop.status, 'picked');
+  assert.equal(r.data.shop.phone_full, '98765 43210');
+  assert.equal(r.data.shop.whatsapp_url, 'https://wa.me/919876543210');
+  assert.equal(r.data.shop.callback_at, undefined);
+  mine = (await w.get('/api/staff/shops')).data.find((s) => s.id === shop.id);
+  assert.equal(mine.whatsapp_url, 'https://wa.me/919876543210');
+
+  // Admin sees it in the log; another employee given the shop does NOT see the number
+  const log = (await c.get('/api/admin/whatsapp')).data.list;
+  assert.ok(log.some((x) => x.shop_id === shop.id && x.staff_name === 'Wa Worker'));
+  const oid = staffList.find((u) => u.username === other).id;
+  await c.post('/api/admin/shops/assign', { shop_ids: [shop.id], staff_id: oid });
+  const o = await loginAs(other, 'pass9');
+  const theirs = (await o.get('/api/staff/shops')).data.find((s) => s.id === shop.id);
+  assert.equal(theirs.phone_full, undefined);
+  assert.equal(theirs.wa_by, undefined);
+});

@@ -10,10 +10,10 @@ const selected = new Set();
 const td = (label, html, cls = '', attrs = '') =>
   `<td data-label="${label}"${cls ? ` class="${cls}"` : ''}${attrs ? ` ${attrs}` : ''}><div class="cv">${html}</div></td>`;
 
-const sbar = (g, y, r) => {
-  const t = g + y + r;
+const sbar = (g, y, r, b = 0) => {
+  const t = g + y + r + b;
   const w = (n) => `${t ? (n / t) * 100 : 0}%`;
-  return `<div class="sbar"><span class="g" style="width:${w(g)}"></span><span class="y" style="width:${w(y)}"></span><span class="r" style="width:${w(r)}"></span></div>`;
+  return `<div class="sbar"><span class="g" style="width:${w(g)}"></span><span class="b" style="width:${w(b)}"></span><span class="y" style="width:${w(y)}"></span><span class="r" style="width:${w(r)}"></span></div>`;
 };
 
 const lastResult = (s) => (s.last_outcome
@@ -86,6 +86,8 @@ const OUTCOME_COLOR = () => {
   const m = {};
   (meta.outcomes.picked || []).forEach((o) => { m[o] = 'var(--green)'; });
   (meta.outcomes.not_picked || []).forEach((o) => { m[o] = 'var(--yellow)'; });
+  (meta.outcomes.callback || []).forEach((o) => { m[o] = 'var(--blue)'; });
+  m['Add to WhatsApp'] = 'var(--wa)';
   return m;
 };
 
@@ -177,8 +179,24 @@ document.addEventListener('DOMContentLoaded', () => {
   if (b) b.addEventListener('click', () => (storageInfo ? openCleanup() : loadStorage().then(openCleanup)));
 });
 
+async function loadWhatsApp() {
+  const d = await api('/api/admin/whatsapp');
+  $('wa-limit').textContent = `Limit: ${d.limit_per_day} per employee per day`;
+  const rows = d.list.slice(0, 30);
+  $('wa-list').innerHTML = rows.length ? `<div class="history">${rows.map((w) => `
+    <div class="hist-item clickable" onclick="openShop(${w.shop_id})">
+      <span class="dot" style="background:var(--wa)"></span>
+      <div>
+        <div><b>${esc(w.shop)}</b> · ${esc(w.city)} · <a href="${telHref(w.phone)}" onclick="event.stopPropagation()">${esc(w.phone)}</a></div>
+        <div class="meta">Shown to <b>${esc(w.staff_name || '?')}</b> · ${esc(fmtWhen(w.created_at))}${w.remarks ? ` · ${esc(w.remarks)}` : ''}</div>
+      </div>
+    </div>`).join('')}</div>${d.list.length > 30 ? `<div class="muted small" style="margin-top:8px">Showing the latest 30 of ${d.list.length}. All are in the calls CSV (result "Add to WhatsApp").</div>` : ''}`
+    : '<div class="empty">No numbers shown yet. When an employee marks a call "Add to WhatsApp", it is listed here.</div>';
+}
+
 async function loadDashboard() {
   loadStorage().catch(() => {});
+  loadWhatsApp().catch(() => {});
   const range = dashRange();
   const city = $('d-city').value;
   $('d-export').href = `/api/admin/export/calls.csv${qs(range)}`;
@@ -186,21 +204,22 @@ async function loadDashboard() {
 
   const pct = (n) => (s.total_shops ? Math.round((n / s.total_shops) * 100) : 0);
   $('d-tiles').innerHTML = tilesHtml([
-    ['blue', 'Total calls', s.total_calls, `${s.calls_today} today`],
-    ['green', 'Picked', s.green, `${pct(s.green)}% of shops`],
+    ['', 'Total calls', s.total_calls, `${s.calls_today} today`],
+    ['green', 'Picked', s.green, `${pct(s.green)}% of shops · ${s.whatsapp || 0} on WhatsApp`],
+    ['blue', 'Call later', s.blue || 0, `${pct(s.blue || 0)}% of shops`],
     ['yellow', 'Not picked', s.yellow, `${pct(s.yellow)}% of shops`],
     ['red', 'Not called', s.red, `${pct(s.red)}% of shops`],
     ['', 'Total shops', s.total_shops, `${s.unassigned} unassigned`],
   ]);
 
-  $('d-sbar').outerHTML = sbar(s.green, s.yellow, s.red).replace('class="sbar"', 'class="sbar" id="d-sbar"');
+  $('d-sbar').outerHTML = sbar(s.green, s.yellow, s.red, s.blue || 0).replace('class="sbar"', 'class="sbar" id="d-sbar"');
   $('d-progress').textContent = `${s.total_shops - s.red} of ${s.total_shops} shops called at least once`;
 
   $('d-staff').innerHTML = s.staff.length ? s.staff.map((st) => `
     <tr class="clickable" onclick="quickEmployee(${st.id})">
       ${td('Employee', `<a class="emp-link">${esc(st.name)}</a>${st.active ? '' : ' <span class="pill grey">inactive</span>'}`, 'card-title')}
       ${td('Shops', st.shops, 'num')}
-      ${td('Status', `${sbar(st.green, st.yellow, st.red)}<div class="small muted" style="margin-top:4px">${st.green} 🟢 · ${st.yellow} 🟡 · ${st.red} 🔴</div>`, 'wide-cell')}
+      ${td('Status', `${sbar(st.green, st.yellow, st.red, st.blue || 0)}<div class="small muted" style="margin-top:4px">${st.green} 🟢 · ${st.blue || 0} 🔵 · ${st.yellow} 🟡 · ${st.red} 🔴${st.whatsapp ? ` · ${st.whatsapp} 💬` : ''}</div>`, 'wide-cell')}
       ${td('Calls', st.calls, 'num')}
       ${td('Picked %', `${st.pick_rate}%`, 'num')}
     </tr>`).join('') : '<tr><td colspan="5" class="empty">No employees yet</td></tr>';
@@ -213,7 +232,7 @@ async function loadDashboard() {
       <span class="n">${o.n}</span></div>`).join('') : '<div class="empty">No calls in this period</div>';
 
   $('d-cities').innerHTML = s.by_city.map((c) => `
-    <div class="hbar"><span>${esc(c.city)}</span>${sbar(c.green, c.yellow, c.red)}<span class="n">${c.green + c.yellow + c.red}</span></div>`).join('')
+    <div class="hbar"><span>${esc(c.city)}</span>${sbar(c.green, c.yellow, c.red, c.blue || 0)}<span class="n">${c.green + c.yellow + c.red + (c.blue || 0)}</span></div>`).join('')
     || '<div class="empty">No shops</div>';
 }
 
@@ -230,7 +249,7 @@ window.quickEmployee = async (id) => {
       <button class="x" data-close aria-label="Close">×</button>
     </div>
     <div class="modal-body">
-      ${sbar(st.green, st.yellow, st.red)}
+      ${sbar(st.green, st.yellow, st.red, st.blue || 0)}
       <div class="chips" id="q-chips" style="margin:12px 0"></div>
       <div class="qlist" id="q-list"></div>
     </div>
@@ -242,7 +261,7 @@ window.quickEmployee = async (id) => {
     const chip = (val, label, n) =>
       `<button class="chip ${filter === val ? 'active' : ''}" data-s="${val}">${label} <span class="count">${n}</span></button>`;
     $('q-chips').innerHTML = chip('', 'All', st.shops) + chip('not_called', '🔴 Not called', st.red) +
-      chip('not_picked', '🟡 Not picked', st.yellow) + chip('picked', '🟢 Picked', st.green);
+      chip('not_picked', '🟡 Not picked', st.yellow) + chip('callback', '🔵 Call later', st.blue || 0) + chip('picked', '🟢 Picked', st.green);
     const list = d.shops.filter((s) => !filter || s.status === filter);
     $('q-list').innerHTML = list.length ? list.map((s) => `
       <div class="qrow ${s.color}" onclick="openShop(${s.id})">
@@ -426,11 +445,13 @@ window.openShop = async (id) => {
         ${statusPill(s.status)}
         ${s.staff_name ? `<a class="pill grey" href="#employee/${s.staff_id}">Employee: ${esc(s.staff_name)}</a>` : '<span class="pill grey">Unassigned</span>'}
         <span class="pill grey">${s.call_count} call(s)</span>
+        ${s.callback_at ? `<span class="pill blue">🕐 Call back ${esc(fmtLater(s.callback_at))}</span>` : ''}
+        ${s.wa_reveal ? `<span class="pill green">💬 Number shown to ${esc(s.wa_by || 'an employee')} for WhatsApp</span>` : ''}
       </div>
       ${s.details ? `<p style="margin:0 0 16px">${esc(s.details)}</p>` : ''}
       <div class="color-set">
         <span class="small muted" style="font-weight:600">Change color:</span>
-        ${['not_called', 'not_picked', 'picked'].map((st) => `
+        ${['not_called', 'not_picked', 'callback', 'picked'].map((st) => `
           <button class="opt ${STATUS_COLOR[st]}-opt ${s.status === st ? 'sel' : ''}" data-st="${st}" ${s.status === st ? 'disabled' : ''}>
             <span class="dot ${STATUS_COLOR[st]}"></span> ${STATUS_LABEL[st]}
           </button>`).join('')}
@@ -562,13 +583,14 @@ async function loadEmployee(id) {
     </div>`;
   const pct = (n) => (st.shops ? Math.round((n / st.shops) * 100) : 0);
   $('e-tiles').innerHTML = tilesHtml([
-    ['blue', 'Total calls', st.calls, `${st.calls_today} today · ${st.pick_rate}% picked`],
+    ['', 'Total calls', st.calls, `${st.calls_today} today · ${st.pick_rate}% picked`],
     ['green', 'Picked', st.green, `${pct(st.green)}% of shops`],
+    ['blue', 'Call later', st.blue || 0, `${pct(st.blue || 0)}% of shops`],
     ['yellow', 'Not picked', st.yellow, `${pct(st.yellow)}% of shops`],
     ['red', 'Not called', st.red, `${pct(st.red)}% of shops`],
     ['', 'Shops assigned', st.shops, ''],
   ]);
-  $('e-sbar').outerHTML = sbar(st.green, st.yellow, st.red).replace('class="sbar"', 'class="sbar" id="e-sbar"');
+  $('e-sbar').outerHTML = sbar(st.green, st.yellow, st.red, st.blue || 0).replace('class="sbar"', 'class="sbar" id="e-sbar"');
   $('e-progress').textContent = `${st.shops - st.red} of ${st.shops} called at least once`;
   $('e-calls').innerHTML = emp.calls.length ? `<div class="history">${emp.calls.map((c) => `
     <div class="hist-item clickable" onclick="openShop(${c.shop_id})">
@@ -587,7 +609,7 @@ function renderEmpShops() {
   const chip = (val, label, n) =>
     `<button class="chip ${empStatus === val ? 'active' : ''}" data-s="${val}">${label} <span class="count">${n}</span></button>`;
   $('e-chips').innerHTML = chip('', 'All', st.shops) + chip('not_called', '🔴', st.red) +
-    chip('not_picked', '🟡', st.yellow) + chip('picked', '🟢', st.green);
+    chip('not_picked', '🟡', st.yellow) + chip('callback', '🔵', st.blue || 0) + chip('picked', '🟢', st.green);
   const q = $('e-q').value.toLowerCase().trim();
   const list = emp.shops.filter((s) => (!empStatus || s.status === empStatus) &&
     (!q || `${s.name} ${s.details} ${s.city} ${s.phone}`.toLowerCase().includes(q)));

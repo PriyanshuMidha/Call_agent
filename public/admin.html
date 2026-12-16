@@ -54,6 +54,7 @@
       <div class="sbar" id="d-sbar"></div>
       <div class="legend">
         <span><span class="dot green"></span> Picked</span>
+        <span><span class="dot blue"></span> Call later</span>
         <span><span class="dot yellow"></span> Called, not picked</span>
         <span><span class="dot red"></span> Not called</span>
       </div>
@@ -80,6 +81,12 @@
           <div class="card-pad hbars" id="d-cities"></div>
         </div>
       </div>
+    </div>
+
+    <!-- Every time an employee was shown a shop's full number for WhatsApp. -->
+    <div class="card" id="d-wa">
+      <div class="card-head"><h3>💬 Numbers shown for WhatsApp</h3><span class="muted small" id="wa-limit"></span></div>
+      <div id="wa-list" class="card-pad"></div>
     </div>
 
     <!-- Storage: admin only. Shows database space; old call history can be deleted month by month. -->
@@ -113,6 +120,7 @@
           <option value="">All statuses</option>
           <option value="not_called">🔴 Not called</option>
           <option value="not_picked">🟡 Not picked</option>
+          <option value="callback">🔵 Call later</option>
           <option value="picked">🟢 Picked</option>
         </select>
         <select id="s-staff"><option value="">All employees</option><option value="none">— Unassigned —</option></select>
@@ -131,6 +139,7 @@
           <select id="s-color">
             <option value="">Choose…</option>
             <option value="picked">🟢 Picked</option>
+            <option value="callback">🔵 Call later</option>
             <option value="not_picked">🟡 Not picked</option>
             <option value="not_called">🔴 Not called</option>
           </select>

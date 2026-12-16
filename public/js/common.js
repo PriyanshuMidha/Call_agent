@@ -57,8 +57,21 @@ function closeModal() {
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
-const STATUS_LABEL = { not_called: 'Not called', not_picked: 'Not picked', picked: 'Picked' };
-const STATUS_COLOR = { not_called: 'red', not_picked: 'yellow', picked: 'green' };
+const STATUS_LABEL = { not_called: 'Not called', not_picked: 'Not picked', callback: 'Call later', picked: 'Picked' };
+const STATUS_COLOR = { not_called: 'red', not_picked: 'yellow', callback: 'blue', picked: 'green' };
+
+// A future time in plain words: "Today 6:00 pm", "Tomorrow 11:00 am", "Fri 18 Dec, 11:00 am".
+function fmtLater(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase();
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(d) - day(new Date())) / 86400000);
+  if (diff === 0) return `Today ${t}`;
+  if (diff === 1) return `Tomorrow ${t}`;
+  if (diff === -1) return `Yesterday ${t}`;
+  return `${d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${t}`;
+}
 
 function statusPill(status) {
   const c = STATUS_COLOR[status];

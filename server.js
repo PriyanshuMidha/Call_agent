@@ -8,7 +8,7 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const path = require('path');
 const db = require('./db');
-const { OUTCOMES, STATUSES, statusFor } = require('./outcomes');
+const { OUTCOMES, STATUSES, statusFor, WHATSAPP, CALL_LATER } = require('./outcomes');
 const calling = require('./calling');
 
 const app = express();
@@ -33,7 +33,10 @@ let sessionMw = (req, res, next) => next();
 app.use((req, res, next) => sessionMw(req, res, next));
 
 // ---------- helpers ----------
-const COLOR = { not_called: 'red', not_picked: 'yellow', picked: 'green' };
+const COLOR = { not_called: 'red', not_picked: 'yellow', callback: 'blue', picked: 'green' };
+// "Add to WhatsApp" shows the employee the shop's full number. Limits against collecting numbers:
+const WA_DAILY_LIMIT = Number(process.env.WA_DAILY_LIMIT) || 20; // per employee per day
+const WA_DIAL_WINDOW_MS = 6 * 3600 * 1000; // only for a shop they called in the last 6 hours
 
 function localDate(iso) {
   const d = new Date(iso);
@@ -75,6 +78,7 @@ function shopView(s, idx = callIndex()) {
     ...s,
     color: COLOR[s.status],
     staff_name: userName(s.staff_id),
+    ...(s.wa_reveal ? { wa_by: userName(s.wa_reveal.staff_id) } : {}),
     // Call history may have been cleaned up by the admin: counts/last result kept on the shop then.
     call_count: e.count + (s.archived_calls || 0),
     last_outcome: e.last ? e.last.outcome : (s.last_outcome ?? null),
@@ -181,6 +185,7 @@ admin.get('/staff/:id', (req, res) => {
       shops: shops.length,
       green: shops.filter((s) => s.status === 'picked').length,
       yellow: shops.filter((s) => s.status === 'not_picked').length,
+      blue: shops.filter((s) => s.status === 'callback').length,
       red: shops.filter((s) => s.status === 'not_called').length,
       calls: calls.length,
       calls_today: calls.filter((c) => localDate(c.created_at) === today).length,
@@ -322,12 +327,13 @@ admin.post('/shops/status', (req, res) => {
   if (!Array.isArray(shop_ids) || shop_ids.length === 0) return bad(res, 'Select at least one shop');
   if (!STATUSES.includes(status)) return bad(res, 'Unknown status');
   const remarks = String((req.body || {}).remarks || '').trim().slice(0, 1000);
-  const label = { not_called: 'Not called (red)', not_picked: 'Not picked (yellow)', picked: 'Picked (green)' }[status];
+  const label = { not_called: 'Not called (red)', not_picked: 'Not picked (yellow)', callback: 'Call later (blue)', picked: 'Picked (green)' }[status];
   const now = new Date().toISOString();
   let n = 0;
   for (const s of db.shops) {
     if (!shop_ids.includes(s.id) || s.status === status) continue;
     s.status = status;
+    if (status !== 'callback') delete s.callback_at;
     db.calls.push({
       id: db.nextId('calls'), shop_id: s.id, staff_id: req.user.id, kind: 'admin',
       status, outcome: `Admin set color: ${label}`, remarks, created_at: now,
@@ -336,6 +342,17 @@ admin.post('/shops/status', (req, res) => {
   }
   db.save();
   res.json({ updated: n });
+});
+
+// Every time an employee was shown a full number for WhatsApp: who, which shop, when.
+admin.get('/whatsapp', (req, res) => {
+  const shops = new Map(db.shops.map((s) => [s.id, s]));
+  const list = realCalls().filter((c) => c.outcome === WHATSAPP).reverse().slice(0, 500).map((c) => {
+    const s = shops.get(c.shop_id) || {};
+    return { id: c.id, created_at: c.created_at, shop_id: c.shop_id, shop: s.name || '(deleted)', city: s.city || '',
+      phone: s.phone || '', staff_name: userName(c.staff_id), remarks: c.remarks };
+  });
+  res.json({ limit_per_day: WA_DAILY_LIMIT, list });
 });
 
 function parseCsv(text) {
@@ -466,9 +483,11 @@ admin.get('/stats', (req, res) => {
       shops: my.length,
       green: my.filter((s) => s.status === 'picked').length,
       yellow: my.filter((s) => s.status === 'not_picked').length,
+      blue: my.filter((s) => s.status === 'callback').length,
       red: my.filter((s) => s.status === 'not_called').length,
       calls: myCalls.length,
       picked_calls: picked,
+      whatsapp: myCalls.filter((c) => c.outcome === WHATSAPP).length,
       pick_rate: myCalls.length ? Math.round((picked / myCalls.length) * 100) : 0,
     };
   });
@@ -478,7 +497,7 @@ admin.get('/stats', (req, res) => {
 
   const byCity = {};
   for (const s of shops) {
-    byCity[s.city] = byCity[s.city] || { city: s.city, green: 0, yellow: 0, red: 0 };
+    byCity[s.city] = byCity[s.city] || { city: s.city, green: 0, yellow: 0, blue: 0, red: 0 };
     byCity[s.city][COLOR[s.status]]++;
   }
 
@@ -486,7 +505,9 @@ admin.get('/stats', (req, res) => {
     total_shops: shops.length,
     green: count('picked'),
     yellow: count('not_picked'),
+    blue: count('callback'),
     red: count('not_called'),
+    whatsapp: calls.filter((c) => c.outcome === WHATSAPP).length,
     unassigned: shops.filter((s) => !s.staff_id).length,
     total_calls: calls.length,
     picked_calls: calls.filter((c) => c.status === 'picked').length,
@@ -544,21 +565,28 @@ function myShop(req, res) {
 }
 
 // Employees never receive a shop's real number: only the masked form. Calls go through /dial.
-function staffView(v) {
-  const { phone, ...rest } = v;
-  return { ...rest, phone_masked: phone ? calling.maskPhone(phone) : '' };
+// Exception: after the employee marks a call "Add to WhatsApp", they see that shop's full number
+// (WhatsApp shows it anyway) and get a link that opens the chat.
+function staffView(v, userId) {
+  const { phone, wa_reveal, wa_by, ...rest } = v;
+  const out = { ...rest, phone_masked: phone ? calling.maskPhone(phone) : '' };
+  if (phone && wa_reveal && wa_reveal.staff_id === userId) {
+    out.phone_full = phone;
+    out.whatsapp_url = `https://wa.me/${calling.simNumber(phone).replace(/\D/g, '')}`;
+  }
+  return out;
 }
 
 staff.get('/shops', (req, res) => {
   const mine = db.shops.filter((s) => s.staff_id === req.user.id);
-  res.json(shopViews(filterShops(mine, { ...req.query, q: undefined, staff_id: undefined })).map(staffView));
+  res.json(shopViews(filterShops(mine, { ...req.query, q: undefined, staff_id: undefined })).map((v) => staffView(v, req.user.id)));
 });
 
 staff.get('/shops/:id', (req, res) => {
   const s = myShop(req, res);
   if (!s) return;
   const calls = db.calls.filter((c) => c.shop_id === s.id).map(callView).reverse();
-  res.json({ shop: staffView(shopView(s)), calls });
+  res.json({ shop: staffView(shopView(s), req.user.id), calls });
 });
 
 // Masked call: the provider rings the employee from the company number, then joins the shop.
@@ -636,19 +664,49 @@ staff.post('/shops/:id/calls', (req, res) => {
   const clientId = String((req.body || {}).client_id || '').slice(0, 64) || null;
   if (clientId) {
     const dup = db.calls.find((c) => c.client_id === clientId && c.staff_id === req.user.id);
-    if (dup) return res.json({ shop: shopView(s), call: callView(dup), duplicate: true });
+    if (dup) return res.json({ shop: staffView(shopView(s), req.user.id), call: callView(dup), duplicate: true });
   }
+  const now = new Date();
+
+  // "Call me later": when to call back (from now up to 60 days ahead).
+  let callbackAt = null;
+  if (outcome === CALL_LATER) {
+    const t = new Date(String((req.body || {}).callback_at || ''));
+    if (Number.isNaN(t.getTime())) return bad(res, 'Pick when to call back');
+    if (t < new Date(now.getTime() - 5 * 60000) || t > new Date(now.getTime() + 60 * 86400000)) {
+      return bad(res, 'Call-back time must be within the next 60 days');
+    }
+    callbackAt = t.toISOString();
+  }
+
+  // "Add to WhatsApp" reveals the full number, so: only right after calling this shop, and a daily cap.
+  if (outcome === WHATSAPP) {
+    if (!s.phone) return bad(res, 'This shop has no phone number');
+    const since = now.getTime() - WA_DIAL_WINDOW_MS;
+    const called = db.dials.some((d) => d.shop_id === s.id && d.staff_id === req.user.id && Date.parse(d.created_at) >= since);
+    if (!called) return bad(res, 'Call the shop first. WhatsApp can be added right after a call.');
+    const today = localDate(now.toISOString());
+    const usedToday = db.calls.filter((c) => c.staff_id === req.user.id && c.outcome === WHATSAPP &&
+      localDate(c.created_at) === today && c.shop_id !== s.id).length;
+    if (usedToday >= WA_DAILY_LIMIT) {
+      return res.status(429).json({ error: `Daily WhatsApp limit reached (${WA_DAILY_LIMIT}). Ask your admin.` });
+    }
+  }
+
   const call = {
     id: db.nextId('calls'), shop_id: s.id, staff_id: req.user.id,
-    status, outcome, remarks, created_at: new Date().toISOString(),
+    status, outcome, remarks, created_at: now.toISOString(),
+    ...(callbackAt ? { callback_at: callbackAt } : {}),
     ...(clientId ? { client_id: clientId } : {}),
   };
   db.calls.push(call);
   // Once a shop has been picked, a later missed call shouldn't turn it back to yellow.
   if (!(s.status === 'picked' && status === 'not_picked')) s.status = status;
   s.last_called_at = call.created_at;
+  if (callbackAt) s.callback_at = callbackAt; else delete s.callback_at; // any other result ends the call-back
+  if (outcome === WHATSAPP) s.wa_reveal = { staff_id: req.user.id, at: call.created_at };
   db.save();
-  res.json({ shop: shopView(s), call: callView(call) });
+  res.json({ shop: staffView(shopView(s), req.user.id), call: callView(call) });
 });
 
 staff.get('/stats', (req, res) => {
@@ -659,6 +717,8 @@ staff.get('/stats', (req, res) => {
     shops: mine.length,
     green: mine.filter((s) => s.status === 'picked').length,
     yellow: mine.filter((s) => s.status === 'not_picked').length,
+    blue: mine.filter((s) => s.status === 'callback').length,
+    callbacks_due: mine.filter((s) => s.callback_at && Date.parse(s.callback_at) <= Date.now() + 3600000).length,
     red: mine.filter((s) => s.status === 'not_called').length,
     calls: calls.length,
     calls_today: calls.filter((c) => localDate(c.created_at) === today).length,

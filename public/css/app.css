@@ -507,3 +507,39 @@ body.shielded #callscreen { filter: blur(16px); }
 
 /* Shop without a number: grey, not clickable */
 .call-btn:disabled[title] { opacity: 1; background: #d5dae5; color: #5b6478; cursor: not-allowed; box-shadow: none; }
+
+/* ---- "Call me later" = blue ---- */
+:root { --blue: #0284c7; --blue-bg: #e0f2fe; --wa: #1fa855; }
+.tile.blue { border-left: 4px solid var(--blue); }
+.sbar .b { background: var(--blue); }
+.dot.blue { background: var(--blue); }
+.pill.blue { background: var(--blue-bg); color: #075985; }
+tr.row-blue td:first-child { box-shadow: inset 4px 0 0 var(--blue); }
+.mini-stats .blue .v { color: var(--blue); }
+.shop-card .stripe.blue { background: var(--blue); }
+.opt.blue-opt.sel { border-color: var(--blue); background: var(--blue-bg); color: #075985; }
+.result-btn.b.sel { border-color: var(--blue); background: var(--blue-bg); color: #075985; }
+@media (max-width: 760px) { .rtable tr.row-blue { border-left: 4px solid var(--blue); } }
+.qrow.blue { border-left-color: var(--blue); }
+
+/* call-back time on a shop card / in the result form */
+.cb-line { margin-top: 6px; font-size: 13px; color: #075985; }
+.cb-line.due { color: #fff; background: var(--blue); display: inline-block; padding: 3px 9px; border-radius: 999px; font-weight: 600; }
+.cb-pick { margin: 4px 0 12px; padding: 12px; border: 1px solid var(--blue); background: var(--blue-bg); border-radius: var(--radius); }
+.cb-pick .cb-quick { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.cb-pick .cb-quick button { border: 1px solid #7dd3fc; background: #fff; border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.cb-pick .cb-quick button.sel { background: var(--blue); color: #fff; border-color: var(--blue); }
+.cb-pick input { width: 100%; }
+
+/* WhatsApp */
+.wa-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--wa); color: #fff !important;
+  border-radius: var(--radius); padding: 10px 14px; font-weight: 600; text-decoration: none; border: 0; }
+.wa-btn:active { filter: brightness(.92); }
+.wa-num { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); }
+.wa-note { margin: 4px 0 12px; padding: 10px 12px; border-radius: var(--radius); background: #e7f8ee; color: #14532d; font-size: 13px; }
+.wa-big { text-align: center; padding: 8px 0 4px; }
+.wa-big .wa-num { font-size: 22px; display: block; margin: 6px 0 14px; }
+.wa-big .wa-btn { width: 100%; padding: 14px; font-size: 16px; }
+.mini-stats { grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.mini-stats .card { padding: 8px 4px; }
+.mini-stats .l { font-size: 10px; }

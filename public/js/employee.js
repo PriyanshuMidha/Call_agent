@@ -1,6 +1,9 @@
 // Employee page: only shows shops assigned to the logged-in employee (enforced by the server).
 const $ = (id) => document.getElementById(id);
-let meta = { outcomes: { picked: [], not_picked: [] } };
+let meta = { outcomes: { picked: [], callback: [], not_picked: [] } };
+const WHATSAPP = 'Add to WhatsApp';
+const CALL_LATER = 'Call me later';
+const isDue = (s) => s.callback_at && Date.parse(s.callback_at) <= Date.now() + 3600000; // within the hour
 let shops = [];
 let status = '';
 
@@ -27,14 +30,17 @@ async function load() {
     <div class="card"><div class="v">${stats.calls_today}</div><div class="l">Calls today</div></div>
     <div class="card red"><div class="v">${stats.red}</div><div class="l">Not called</div></div>
     <div class="card yellow"><div class="v">${stats.yellow}</div><div class="l">Not picked</div></div>
+    <div class="card blue"><div class="v">${stats.blue || 0}</div><div class="l">Call later</div></div>
     <div class="card green"><div class="v">${stats.green}</div><div class="l">Picked</div></div>`;
 
   const chip = (val, label, n) =>
     `<button class="chip ${status === val ? 'active' : ''}" data-s="${val}">${label} <span class="count">${n}</span></button>`;
   $('chips').innerHTML =
     chip('', 'All', stats.shops) +
+    (stats.callbacks_due ? chip('due', '⏰ Call back now', stats.callbacks_due) : '') +
     chip('not_called', '🔴 Not called', stats.red) +
     chip('not_picked', '🟡 Not picked', stats.yellow) +
+    chip('callback', '🔵 Call later', stats.blue || 0) +
     chip('picked', '🟢 Picked', stats.green);
 
   shops = all;
@@ -45,12 +51,14 @@ function render() {
   const q = $('q').value.toLowerCase().trim();
   const city = $('city').value;
   const list = shops.filter((s) =>
-    (!status || s.status === status) && (!city || s.city === city) &&
-    (!q || [s.name, s.details, s.city, s.phone_masked].join(' ').toLowerCase().includes(q)));
+    (!status || (status === 'due' ? isDue(s) : s.status === status)) && (!city || s.city === city) &&
+    (!q || [s.name, s.details, s.city, s.phone_masked, s.phone_full].join(' ').toLowerCase().includes(q)));
 
-  // Red first (to do), then yellow (retry), then green; oldest call first inside each group.
-  const order = { not_called: 0, not_picked: 1, picked: 2 };
-  list.sort((a, b) => order[a.status] - order[b.status] ||
+  // Call-backs that are due first, then red (to do), yellow (retry), blue (later, soonest first), green.
+  const order = { not_called: 1, not_picked: 2, callback: 3, picked: 4 };
+  const rank = (s) => (isDue(s) ? 0 : order[s.status] ?? 5);
+  list.sort((a, b) => rank(a) - rank(b) ||
+    (a.callback_at && b.callback_at ? a.callback_at.localeCompare(b.callback_at) : 0) ||
     String(a.last_called_at || '').localeCompare(String(b.last_called_at || '')));
 
   $('list').innerHTML = list.length ? list.map((s) => `
@@ -61,15 +69,18 @@ function render() {
           <div style="min-width:0">
             <div class="name">${esc(s.name)}</div>
             <div class="details">${esc(s.details)}</div>
-            <div class="details">📍 ${esc(s.city)} · ${s.phone_masked ? esc(s.phone_masked) : '<span class="muted">No number yet</span>'}</div>
+            <div class="details">📍 ${esc(s.city)} · ${s.phone_full ? `<span class="wa-num">${esc(s.phone_full)}</span>`
+              : s.phone_masked ? esc(s.phone_masked) : '<span class="muted">No number yet</span>'}</div>
+            ${s.callback_at ? `<div class="cb-line ${isDue(s) ? 'due' : ''}">🕐 Call back ${esc(fmtLater(s.callback_at))}</div>` : ''}
           </div>
           ${statusPill(s.status)}
         </div>
         ${s.last_outcome ? `<div class="last"><b>${esc(s.last_outcome)}</b>${s.last_remarks ? ` — ${esc(s.last_remarks)}` : ''}
           <span class="muted"> · ${esc(fmtWhen(s.last_called_at))}</span></div>` : ''}
         <div class="actions">
-          ${s.phone_masked ? `<button type="button" class="call-btn" data-call="${s.id}">📞 Call ${esc(s.phone_masked)}</button>`
+          ${s.phone_masked ? `<button type="button" class="call-btn" data-call="${s.id}">📞 Call${s.phone_full ? '' : ` ${esc(s.phone_masked)}`}</button>`
             : '<button type="button" class="call-btn" disabled title="Ask your admin to add the number">No number yet</button>'}
+          ${s.whatsapp_url ? `<a class="wa-btn" href="${esc(s.whatsapp_url)}">💬 WhatsApp</a>` : ''}
           <button class="btn" data-log="${s.id}">Update</button>
         </div>
       </div>
@@ -239,14 +250,22 @@ async function bridgeCall(s) {
 
 async function openResult(id, fromCall) {
   const { shop: s, calls } = await api(`/api/staff/shops/${id}`);
-  const HINT = { Picked: 'they answered', 'Not picked': 'no answer / busy / off', Rejected: 'they cut the call' };
+  const HINT = { Picked: 'they answered', [WHATSAPP]: 'talk on WhatsApp — shows the full number',
+    [CALL_LATER]: 'they asked you to call again', 'Not picked': 'no answer / busy / off', Rejected: 'they cut the call' };
   const btn = (o, cls, dot) => `<button type="button" class="result-btn ${cls}" data-o="${esc(o)}">
       <span class="dot ${dot}"></span>${esc(o)}<span class="hint">${esc(HINT[o] || '')}</span></button>`;
-  const buttons = meta.outcomes.picked.map((o) => btn(o, 'g', 'green')).join('') +
-    meta.outcomes.not_picked.map((o) => btn(o, 'y', 'yellow')).join('');
+  const buttons = (meta.outcomes.picked || []).filter((o) => o !== WHATSAPP || s.phone_masked).map((o) => btn(o, 'g', 'green')).join('') +
+    (meta.outcomes.callback || []).map((o) => btn(o, 'b', 'blue')).join('') +
+    (meta.outcomes.not_picked || []).map((o) => btn(o, 'y', 'yellow')).join('');
+  // Quick call-back times
+  const at = (days, h, m = 0) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, m, 0, 0); return d; };
+  const inHours = (h) => new Date(Date.now() + h * 3600000);
+  const quick = [['In 1 hour', inHours(1)], ['In 2 hours', inHours(2)], ['Today 6 pm', at(0, 18)],
+    ['Tomorrow 11 am', at(1, 11)], ['Tomorrow 5 pm', at(1, 17)]].filter(([, d]) => d > new Date());
+  const localInput = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   openModal(`
     <div class="modal-head">
-      <div><h3>${esc(s.name)}</h3><div class="small muted">${esc(s.city)} · ${esc(s.phone_masked)}</div></div>
+      <div><h3>${esc(s.name)}</h3><div class="small muted">${esc(s.city)} · ${esc(s.phone_full || s.phone_masked || 'No number yet')}</div></div>
       <button class="x" data-close aria-label="Close">×</button>
     </div>
     <form>
@@ -254,6 +273,12 @@ async function openResult(id, fromCall) {
         ${fromCall ? '<div class="pill grey" style="margin-bottom:12px">After the call, save the result here</div>' : ''}
         <div class="outcome-group"><h4>How did the call go?</h4></div>
         <div class="result-btns">${buttons}</div>
+        <div class="cb-pick hidden" id="cb-pick">
+          <b>When should you call back?</b>
+          <div class="cb-quick">${quick.map(([l, d]) => `<button type="button" data-at="${localInput(d)}">${l}</button>`).join('')}</div>
+          <input type="datetime-local" id="cb-at" min="${localInput(new Date())}" max="${localInput(at(60, 23, 59))}">
+        </div>
+        <div class="wa-note hidden" id="wa-note">💬 After saving, you'll see this shop's <b>full number</b> and a button to open the WhatsApp chat.</div>
         <label class="field">Remarks — what did they say?
           <textarea name="remarks" rows="3" placeholder="e.g. Owner interested, call back after 6pm"></textarea>
         </label>
@@ -273,8 +298,15 @@ async function openResult(id, fromCall) {
   modal.querySelectorAll('.result-btn').forEach((b) => b.addEventListener('click', () => {
     modal.querySelectorAll('.result-btn').forEach((x) => x.classList.toggle('sel', x === b));
     outcome = b.dataset.o;
+    $('cb-pick').classList.toggle('hidden', outcome !== CALL_LATER);
+    $('wa-note').classList.toggle('hidden', outcome !== WHATSAPP);
     $('save').disabled = false;
   }));
+  modal.querySelectorAll('#cb-pick [data-at]').forEach((b) => b.addEventListener('click', () => {
+    $('cb-at').value = b.dataset.at;
+    modal.querySelectorAll('#cb-pick [data-at]').forEach((x) => x.classList.toggle('sel', x === b));
+  }));
+  $('cb-at').addEventListener('input', () => modal.querySelectorAll('#cb-pick [data-at]').forEach((x) => x.classList.remove('sel')));
   // No auto-focus: avoids the phone keyboard popping up and a misleading ring on the first button.
   document.activeElement.blur();
 
@@ -284,14 +316,24 @@ async function openResult(id, fromCall) {
     err.classList.add('hidden');
     $('save').disabled = true;
     const body = { outcome, remarks: e.target.remarks.value, client_id: clientId };
+    if (outcome === CALL_LATER) {
+      if (!$('cb-at').value) {
+        err.textContent = 'Pick when to call back.';
+        err.classList.remove('hidden');
+        $('save').disabled = false;
+        return;
+      }
+      body.callback_at = new Date($('cb-at').value).toISOString();
+    }
     // Weak signal: try up to 4 times. The server ignores repeats of the same client_id, so no duplicates.
     for (let attempt = 1; ; attempt++) {
       try {
         $('save').textContent = attempt === 1 ? 'Saving…' : `Retrying (${attempt}/4)…`;
-        await api(`/api/staff/shops/${id}/calls`, { method: 'POST', body });
+        const res = await api(`/api/staff/shops/${id}/calls`, { method: 'POST', body });
         closeModal();
-        toast(`Saved: ${outcome}`);
+        toast(outcome === CALL_LATER ? `Saved: call back ${fmtLater(body.callback_at)}` : `Saved: ${outcome}`);
         load().catch(() => {});
+        if (outcome === WHATSAPP && res.shop.whatsapp_url) showWhatsApp(res.shop);
         return;
       } catch (ex) {
         const network = ex instanceof TypeError; // fetch() failed: no connection / server unreachable
@@ -306,4 +348,19 @@ async function openResult(id, fromCall) {
       }
     }
   });
+}
+
+// After "Add to WhatsApp": the full number and a button that opens the chat in WhatsApp.
+function showWhatsApp(s) {
+  openModal(`
+    <div class="modal-head">
+      <div><h3>${esc(s.name)}</h3><div class="small muted">${esc(s.city)}</div></div>
+      <button class="x" data-close aria-label="Close">×</button>
+    </div>
+    <div class="modal-body wa-big">
+      <div class="small muted">WhatsApp number</div>
+      <span class="wa-num">${esc(s.phone_full)}</span>
+      <a class="wa-btn" href="${esc(s.whatsapp_url)}">💬 Open WhatsApp chat</a>
+      <p class="small muted" style="margin-top:12px">The number stays visible on this shop's card, with a WhatsApp button.</p>
+    </div>`);
 }
