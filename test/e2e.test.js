@@ -154,7 +154,7 @@ test('new employee logs in and sees no shops yet', async () => {
 let shopA; let shopB;
 test('admin adds shops (with validation)', async () => {
   const bad = [
-    [{ name: 'S', city: 'Pune' }, /required/],
+    [{ name: 'S', phone: '+91 90000 11111' }, /required/], // city missing (phone may be empty, see below)
     [{ name: 'S', city: 'Pune', phone: 'abc' }, /invalid/],
     [{ name: 'S', city: 'Pune', phone: '+91 90000 11111', staff_id: 99999 }, /does not exist/],
   ];
@@ -176,7 +176,7 @@ test('admin edits a shop', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.data.details, 'Edited details');
   assert.equal(r.data.name, 'Test Shop B', 'other fields kept');
-  assert.equal((await admin.put(`/api/admin/shops/${shopB.id}`, { phone: '' })).status, 400);
+  assert.equal((await admin.put(`/api/admin/shops/${shopB.id}`, { phone: 'abc' })).status, 400);
   assert.equal((await admin.put('/api/admin/shops/999999', { name: 'x' })).status, 404);
 });
 
@@ -498,4 +498,29 @@ test('admin cleans up a month of call history; shops keep colour, last result an
   }
   const st2 = (await c.get('/api/admin/storage')).data;
   assert.ok(!st2.months.some((m) => m.month === month), 'month gone from the list');
+});
+
+test('shops without a number: can be added and imported, cannot be called, no duplicates', async () => {
+  const c = await loginAs('admin', 'admin123');
+  assert.equal((await c.post('/api/admin/staff', { name: 'No Num', username: 'nonum', password: 'pass9' })).status, 200);
+  const staff = (await c.get('/api/admin/staff')).data.find((u) => u.username === 'nonum');
+
+  const r = await c.post('/api/admin/shops', { name: 'Numberless Store', city: 'Gaya', phone: '', staff_id: staff.id });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal((await c.post('/api/admin/shops', { name: 'Bad', city: 'Gaya', phone: 'abc' })).status, 400, 'bad number still refused');
+  assert.equal((await c.post('/api/admin/shops', { name: '', city: 'Gaya', phone: '' })).status, 400, 'name still required');
+
+  const csv = 'name,city,phone\nEmpty One,Ranchi,\nEmpty One,Ranchi,\nNumberless Store,Gaya,\nWith Num,Ranchi,9123456780\n';
+  const imp = (await c.post('/api/admin/shops/import', { csv })).data;
+  assert.equal(imp.added, 2, JSON.stringify(imp));
+  assert.equal(imp.duplicates, 2, 'same name+city without number, and existing shop, are skipped');
+  const again = (await c.post('/api/admin/shops/import', { csv })).data;
+  assert.equal(again.added, 0);
+
+  const emp = await loginAs('nonum', 'pass9');
+  const s = (await emp.get('/api/staff/shops')).data.find((x) => x.name === 'Numberless Store');
+  assert.equal(s.phone_masked, '');
+  const sim = await fetch(`${BASE}/api/staff/shops/${s.id}/sim-dial`, { method: 'POST', headers: { cookie: emp.cookie, 'X-ShopCaller-App': '1' } });
+  assert.equal(sim.status, 400);
+  assert.match((await sim.json()).error, /no phone number/);
 });

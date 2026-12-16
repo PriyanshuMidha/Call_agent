@@ -248,7 +248,7 @@ window.quickEmployee = async (id) => {
       <div class="qrow ${s.color}" onclick="openShop(${s.id})">
         <div class="qmain">
           <div class="shop-name">${esc(s.name)}</div>
-          <div class="small muted">${esc(s.city)} · ${esc(s.phone)}</div>
+          <div class="small muted">${esc(s.city)} · ${s.phone ? esc(s.phone) : 'No number'}</div>
           ${s.last_outcome ? `<div class="small"><b>${esc(s.last_outcome)}</b>${s.last_remarks ? ` — ${esc(s.last_remarks)}` : ''} <span class="muted">· ${esc(fmtWhen(s.last_called_at))}</span></div>` : ''}
         </div>
         ${statusPill(s.status)}
@@ -295,7 +295,7 @@ function renderShops() {
       ${td('', `<input type="checkbox" data-id="${s.id}" ${selected.has(s.id) ? 'checked' : ''} aria-label="Select ${esc(s.name)}">`, 'check-cell')}
       ${td('Shop', `<div class="shop-name">${esc(s.name)}</div><div class="small muted">${esc(s.details)}</div>`, 'clickable card-title', `onclick="openShop(${s.id})"`)}
       ${td('City', esc(s.city))}
-      ${td('Phone', `<a href="${telHref(s.phone)}">${esc(s.phone)}</a>`, 'nowrap')}
+      ${td('Phone', s.phone ? `<a href="${telHref(s.phone)}">${esc(s.phone)}</a>` : '<span class="muted">No number</span>', 'nowrap')}
       ${td('Employee', s.staff_name ? `<a href="#employee/${s.staff_id}">${esc(s.staff_name)}</a>` : '<span class="pill grey">Unassigned</span>')}
       ${td('Status', statusPill(s.status))}
       ${td('Calls', s.call_count, 'num')}
@@ -363,7 +363,7 @@ function shopForm(s = {}) {
       <div class="modal-body form-grid">
         <label class="field full">Shop name<input name="name" required value="${esc(s.name || '')}"></label>
         <label class="field">City<input name="city" required list="city-list" value="${esc(s.city || '')}"></label>
-        <label class="field">Phone<input name="phone" required type="tel" value="${esc(s.phone || '')}" placeholder="+91 98765 43210"></label>
+        <label class="field">Phone (leave empty if not known yet)<input name="phone" type="tel" value="${esc(s.phone || '')}" placeholder="+91 98765 43210"></label>
         <label class="field full">Details<textarea name="details" rows="3" placeholder="Area, owner name, what they sell…">${esc(s.details || '')}</textarea></label>
         <label class="field full">Assigned employee
           <select name="staff_id"><option value="">— Unassigned —</option>${staffOpts}</select>
@@ -418,7 +418,7 @@ window.openShop = async (id) => {
   const { shop: s, calls } = await api(`/api/admin/shops/${id}`);
   openModal(`
     <div class="modal-head">
-      <div><h3>${esc(s.name)}</h3><div class="small muted">${esc(s.city)} · <a href="${telHref(s.phone)}">${esc(s.phone)}</a></div></div>
+      <div><h3>${esc(s.name)}</h3><div class="small muted">${esc(s.city)} · ${s.phone ? `<a href="${telHref(s.phone)}">${esc(s.phone)}</a>` : 'No number'}</div></div>
       <button class="x" data-close aria-label="Close">×</button>
     </div>
     <div class="modal-body">
@@ -463,7 +463,7 @@ $('s-import').addEventListener('click', () => {
     <form>
       <div class="modal-body">
         <p class="muted small" style="margin-top:0">
-          First row must be the header. Required columns: <b>name, city, phone</b>.
+          First row must be the header. Required columns: <b>name, city, phone</b> (phone may be empty).
           Optional: <b>details, employee_username</b> (e.g. ${esc(names)}…).
         </p>
         <label class="field">CSV file<input type="file" accept=".csv,text/csv" id="csv-file"></label>
@@ -596,7 +596,7 @@ function renderEmpShops() {
     <tr class="row-${s.color} clickable" onclick="openShop(${s.id})">
       ${td('Shop', `<div class="shop-name">${esc(s.name)}</div><div class="small muted">${esc(s.details)}</div>`, 'card-title')}
       ${td('City', esc(s.city))}
-      ${td('Phone', `<a href="${telHref(s.phone)}" onclick="event.stopPropagation()">${esc(s.phone)}</a>`, 'nowrap')}
+      ${td('Phone', s.phone ? `<a href="${telHref(s.phone)}" onclick="event.stopPropagation()">${esc(s.phone)}</a>` : '<span class="muted">No number</span>', 'nowrap')}
       ${td('Status', statusPill(s.status))}
       ${td('Calls', s.call_count, 'num')}
       ${td('Last result', lastResult(s), 'small')}

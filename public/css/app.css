@@ -504,3 +504,6 @@ body.shielded #callscreen { filter: blur(16px); }
 .modal-back.confirm-back { z-index: 200; align-items: center; }
 .confirm-box { max-width: 380px; border-radius: 14px; }
 .confirm-box .confirm-msg { white-space: pre-line; margin: 4px 0 0; line-height: 1.45; font-size: 15px; }
+
+/* Shop without a number: grey, not clickable */
+.call-btn:disabled[title] { opacity: 1; background: #d5dae5; color: #5b6478; cursor: not-allowed; box-shadow: none; }

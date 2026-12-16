@@ -265,8 +265,9 @@ function shopFromBody(body, existing = {}) {
     if (body[k] !== undefined) s[k] = String(body[k]).trim();
   }
   if (body.staff_id !== undefined) s.staff_id = body.staff_id ? Number(body.staff_id) : null;
-  if (!s.name || !s.city || !s.phone) return { error: 'Name, city and phone are required' };
-  if (!validPhone(s.phone)) return { error: 'Phone number looks invalid' };
+  if (!s.name || !s.city) return { error: 'Name and city are required' };
+  s.phone = s.phone || ''; // a shop may be added before its number is known; it cannot be called until then
+  if (s.phone && !validPhone(s.phone)) return { error: 'Phone number looks invalid' };
   if (s.staff_id && !db.users.some((u) => u.id === s.staff_id && u.role === 'staff')) {
     return { error: 'Selected employee does not exist' };
   }
@@ -368,7 +369,9 @@ admin.post('/shops/import', (req, res) => {
   const added = [], errors = [];
   // Same mobile already in the list (or earlier in this file) -> skip, so importing twice adds nothing.
   const last10 = (p) => String(p || '').replace(/\D/g, '').slice(-10);
-  const known = new Set(db.shops.map((x) => last10(x.phone)));
+  const known = new Set(db.shops.filter((x) => x.phone).map((x) => last10(x.phone)));
+  const nameKey = (x) => `${x.name}|${x.city}`.toUpperCase().replace(/[^A-Z0-9|]/g, '');
+  const knownNoPhone = new Set(db.shops.map(nameKey)); // shops without a number: same name + city = same shop
   let duplicates = 0;
   rows.slice(1).forEach((r, i) => {
     const get = (n) => (col(n) >= 0 ? (r[col(n)] || '').trim() : '');
@@ -383,8 +386,13 @@ admin.post('/shops/import', (req, res) => {
       { name: get('name'), details: get('details'), city: get('city'), phone: get('phone'), staff_id },
       { details: '', staff_id: null });
     if (error) { errors.push(`Row ${i + 2}: ${error}`); return; }
-    if (known.has(last10(shop.phone))) { duplicates++; return; }
-    known.add(last10(shop.phone));
+    if (shop.phone) {
+      if (known.has(last10(shop.phone))) { duplicates++; return; }
+      known.add(last10(shop.phone));
+    } else {
+      if (knownNoPhone.has(nameKey(shop))) { duplicates++; return; }
+    }
+    knownNoPhone.add(nameKey(shop));
     Object.assign(shop, { id: db.nextId('shops'), status: 'not_called', last_called_at: null, created_at: new Date().toISOString() });
     db.shops.push(shop);
     added.push(shop.id);
@@ -538,7 +546,7 @@ function myShop(req, res) {
 // Employees never receive a shop's real number: only the masked form. Calls go through /dial.
 function staffView(v) {
   const { phone, ...rest } = v;
-  return { ...rest, phone_masked: calling.maskPhone(phone) };
+  return { ...rest, phone_masked: phone ? calling.maskPhone(phone) : '' };
 }
 
 staff.get('/shops', (req, res) => {
@@ -575,6 +583,7 @@ function logDial(s, req, provider, sid, status) {
 staff.post('/shops/:id/dial', async (req, res) => {
   const s = myShop(req, res);
   if (!s) return;
+  if (!s.phone) return bad(res, 'This shop has no phone number yet. Ask your admin to add it.');
   if (calling.PROVIDER === 'sim') return bad(res, 'Calls work in the Shop Caller Android app. Open the app to call.');
   if (!validPhone(req.user.phone)) return bad(res, 'Your phone number is missing. Ask your admin to add it.');
   if (dialWait(req, res)) return;
@@ -596,6 +605,7 @@ staff.post('/shops/:id/dial', async (req, res) => {
 staff.post('/shops/:id/sim-dial', (req, res) => {
   const s = myShop(req, res);
   if (!s) return;
+  if (!s.phone) return bad(res, 'This shop has no phone number yet. Ask your admin to add it.');
   if (calling.PROVIDER !== 'sim') return bad(res, 'SIM calling is turned off');
   if (req.get('X-ShopCaller-App') !== '1') return res.status(403).json({ error: 'Calls work only in the Shop Caller app' });
   if (dialWait(req, res)) return;

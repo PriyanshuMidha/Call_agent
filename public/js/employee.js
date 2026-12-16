@@ -61,14 +61,15 @@ function render() {
           <div style="min-width:0">
             <div class="name">${esc(s.name)}</div>
             <div class="details">${esc(s.details)}</div>
-            <div class="details">📍 ${esc(s.city)} · ${esc(s.phone_masked)}</div>
+            <div class="details">📍 ${esc(s.city)} · ${s.phone_masked ? esc(s.phone_masked) : '<span class="muted">No number yet</span>'}</div>
           </div>
           ${statusPill(s.status)}
         </div>
         ${s.last_outcome ? `<div class="last"><b>${esc(s.last_outcome)}</b>${s.last_remarks ? ` — ${esc(s.last_remarks)}` : ''}
           <span class="muted"> · ${esc(fmtWhen(s.last_called_at))}</span></div>` : ''}
         <div class="actions">
-          <button type="button" class="call-btn" data-call="${s.id}">📞 Call ${esc(s.phone_masked)}</button>
+          ${s.phone_masked ? `<button type="button" class="call-btn" data-call="${s.id}">📞 Call ${esc(s.phone_masked)}</button>`
+            : '<button type="button" class="call-btn" disabled title="Ask your admin to add the number">No number yet</button>'}
           <button class="btn" data-log="${s.id}">Update</button>
         </div>
       </div>
