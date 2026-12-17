@@ -252,6 +252,18 @@ test('employee sees only their own shops, cannot touch others or admin', async (
   assert.equal((await admin.get('/api/staff/shops')).status, 403);
 });
 
+test('employee does not see Net sale or other numbers in shop notes; admin does', async () => {
+  const notes = 'Group: A | Net sale: 119732.0 | Other number: 7047949623 | Near gate';
+  const s = (await admin.post('/api/admin/shops', { name: 'Notes Shop', city: 'Testpur', phone: '9000022222', details: notes, staff_id: newEmp.id })).data;
+  const e = await loginAs('testworker', 'pass1');
+  const mine = (await e.get('/api/staff/shops')).data.find((x) => x.id === s.id);
+  assert.equal(mine.details, 'Group: A | Near gate');
+  assert.equal((await e.get(`/api/staff/shops/${s.id}`)).data.shop.details, 'Group: A | Near gate');
+  assert.ok(!JSON.stringify((await e.get('/api/staff/shops')).data).includes('7047949623'));
+  assert.equal((await admin.get(`/api/admin/shops?q=Notes Shop`)).data.find((x) => x.id === s.id).details, notes);
+  await admin.del(`/api/admin/shops/${s.id}`);
+});
+
 test('call results: Not picked -> yellow, Picked -> green, stays green, Rejected -> yellow', async () => {
   const e = await loginAs('testworker', 'pass1');
   assert.equal((await e.post(`/api/staff/shops/${shopA.id}/calls`, { outcome: 'Interested' })).status, 400, 'old outcome refused');

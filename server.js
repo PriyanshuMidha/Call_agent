@@ -638,9 +638,15 @@ function myShop(req, res) {
 // Employees never receive a shop's real number: only the masked form. Calls go through /dial.
 // Exception: after the employee marks a call "Add to WhatsApp", they see that shop's full number
 // (WhatsApp shows it anyway) and get a link that opens the chat.
+// Notes employees don't see: sales figures, and extra phone numbers (those would undo the masking).
+const STAFF_HIDDEN_NOTE = /^(net\s*sale|other\s*numbers?)\s*:/i;
+function staffDetails(details) {
+  return String(details || '').split('|').map((p) => p.trim()).filter((p) => p && !STAFF_HIDDEN_NOTE.test(p)).join(' | ');
+}
+
 function staffView(v, userId) {
   const { phone, wa_reveal, wa_by, ...rest } = v;
-  const out = { ...rest, phone_masked: phone ? calling.maskPhone(phone) : '' };
+  const out = { ...rest, details: staffDetails(rest.details), phone_masked: phone ? calling.maskPhone(phone) : '' };
   if (phone && wa_reveal && wa_reveal.staff_id === userId) {
     out.phone_full = phone;
     out.whatsapp_url = `https://wa.me/${calling.simNumber(phone).replace(/\D/g, '')}`;
