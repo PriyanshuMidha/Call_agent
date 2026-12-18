@@ -13,12 +13,16 @@ let status = '';
   $('who').textContent = me.name;
   meta = await api('/api/meta');
   await load();
+  // Came back after a call but the result screen never showed (page was reloaded): open it now.
+  const p = getPending();
+  if (p && !activeCall && !document.getElementById('modal')) openResult(p.id, true).catch(() => {});
 })();
 
 window.refreshPage = () => load(); // refresh button / pull-down
 
 async function load() {
   const [all, stats] = await Promise.all([api('/api/staff/shops'), api('/api/staff/stats')]);
+  showPendingBanner();
 
   // City filter: only cities this employee actually has.
   const cities = [...new Set(all.map((s) => s.city))].sort();
@@ -154,12 +158,45 @@ function dial(btn) {
 const inApp = () => typeof window.ShopCallerNative !== 'undefined';
 let activeCall = null; // { shop, started, timer, speaker }
 
+// A call whose result is not saved yet. Kept in the phone's storage, so it survives Android reloading
+// this page while the dialer was open, and a failed load right after the call (data reconnecting).
+const PENDING_KEY = 'sc_pending_result';
+function getPending() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
+    return p && p.id && Date.now() - p.at < 24 * 3600000 ? p : null;
+  } catch { return null; }
+}
+function setPending(s) { localStorage.setItem(PENDING_KEY, JSON.stringify({ id: s.id, name: s.name, at: Date.now() })); }
+function clearPending(id) {
+  const p = getPending();
+  if (!p || id == null || p.id === id) localStorage.removeItem(PENDING_KEY);
+  showPendingBanner();
+}
+function showPendingBanner() {
+  const p = getPending();
+  let el = $('pending-result');
+  if (!p) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'pending-result';
+    el.className = 'pending-result';
+    $('stats').before(el);
+  }
+  el.innerHTML = `<span>⚠️ Result not saved for <b>${esc(p.name || 'last call')}</b></span>
+    <button type="button" class="btn primary" id="pr-save">Save now</button>
+    <button type="button" class="x" id="pr-skip" aria-label="Dismiss">×</button>`;
+  $('pr-save').addEventListener('click', () => openResult(p.id, true).catch((e) => toast(e.message || 'No connection. Try again.', true)));
+  $('pr-skip').addEventListener('click', () => clearPending(p.id));
+}
+
 function simCall(s, sim) {
   if (!inApp()) {
     toast('Calls work in the Shop Caller Android app. Open the app to call.', true);
     return;
   }
   activeCall = { shop: s, started: null, timer: null, speaker: false };
+  setPending(s);
   showCallScreen('Calling…');
   if (sim && window.ShopCallerNative.callShopSim) window.ShopCallerNative.callShopSim(String(s.id), s.name, s.phone_masked, sim);
   else if (window.ShopCallerNative.callShop) window.ShopCallerNative.callShop(String(s.id), s.name, s.phone_masked);
@@ -213,6 +250,14 @@ function closeCallScreen() {
 window.ShopCallerCall = {
   onState(state, info) {
     const c = activeCall;
+    if (state === 'ended') {
+      // The page may have been reloaded during the call (activeCall lost): fall back to the saved shop.
+      const p = c ? { id: c.shop.id } : getPending();
+      closeCallScreen();
+      activeCall = null;
+      if (p) openResult(p.id, true).catch(() => { showPendingBanner(); toast('Save the result of your last call (button at the top).', true); });
+      return;
+    }
     if (!c) return;
     if (state === 'dialing') {
       c.started = Date.now();
@@ -225,12 +270,8 @@ window.ShopCallerCall = {
     } else if (state === 'error') {
       closeCallScreen();
       activeCall = null;
+      clearPending(c.shop.id);
       toast(info || 'Could not place the call', true);
-    } else if (state === 'ended') {
-      const shopId = c.shop.id;
-      closeCallScreen();
-      activeCall = null;
-      openResult(shopId, true);
     }
   },
 };
@@ -248,8 +289,18 @@ async function bridgeCall(s) {
   }
 }
 
+// Right after a phone call mobile data is often still reconnecting: retry a few times on network errors.
+async function apiRetry(url, tries = 5) {
+  for (let i = 1; ; i++) {
+    try { return await api(url); } catch (e) {
+      if (!(e instanceof TypeError) || i >= tries) throw e;
+      await new Promise((r) => setTimeout(r, 1500 * i));
+    }
+  }
+}
+
 async function openResult(id, fromCall) {
-  const { shop: s, calls } = await api(`/api/staff/shops/${id}`);
+  const { shop: s, calls } = await apiRetry(`/api/staff/shops/${id}`);
   const HINT = { Picked: 'they answered', [WHATSAPP]: 'talk on WhatsApp — shows the full number',
     [CALL_LATER]: 'they asked you to call again', 'Not picked': 'no answer / busy / off', Rejected: 'they cut the call' };
   const btn = (o, cls, dot) => `<button type="button" class="result-btn ${cls}" data-o="${esc(o)}">
@@ -330,6 +381,7 @@ async function openResult(id, fromCall) {
       try {
         $('save').textContent = attempt === 1 ? 'Saving…' : `Retrying (${attempt}/4)…`;
         const res = await api(`/api/staff/shops/${id}/calls`, { method: 'POST', body });
+        clearPending(id);
         closeModal();
         toast(outcome === CALL_LATER ? `Saved: call back ${fmtLater(body.callback_at)}` : `Saved: ${outcome}`);
         load().catch(() => {});

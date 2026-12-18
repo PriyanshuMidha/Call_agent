@@ -581,3 +581,10 @@ tr.row-blue td:first-child { box-shadow: inset 4px 0 0 var(--blue); }
   .rep-cats { grid-template-columns: 1fr 1fr; }
   .pie-wrap { justify-content: center; }
 }
+
+/* Employee: reminder for a call whose result is not saved yet */
+.pending-result { display: flex; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 10px;
+  background: #fef3c7; color: #78350f; border: 1px solid #fcd34d; border-radius: 10px; font-size: 14px; }
+.pending-result span { flex: 1; min-width: 0; }
+.pending-result .btn { white-space: nowrap; }
+.pending-result .x { background: none; border: 0; font-size: 20px; color: #78350f; cursor: pointer; padding: 0 4px; }
